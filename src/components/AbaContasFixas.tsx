@@ -1,0 +1,529 @@
+"use client";
+
+import { useState } from "react";
+import { createClient } from "@/lib/supabase/client";
+import { ContextoFinanceiro } from "@/types/financeiro";
+import { ItemContaFixaMes, ResumoFinanceiroMes } from "@/lib/calculos";
+import { formatarCompetencia, formatarMoeda, hojeIso } from "@/lib/format";
+import {
+  CheckCircle2,
+  Circle,
+  Plus,
+  TrendingUp,
+  Droplets,
+  X,
+  Trash2,
+  History,
+} from "lucide-react";
+
+interface Props {
+  ctx: ContextoFinanceiro;
+  resumo: ResumoFinanceiroMes;
+  onAtualizar: () => Promise<void>;
+}
+
+export function AbaContasFixas({ ctx, resumo, onAtualizar }: Props) {
+  const supabase = createClient();
+
+  // Modal nova conta fixa
+  const [modalNova, setModalNova] = useState(false);
+  const [nome, setNome] = useState("");
+  const [valorPrevisto, setValorPrevisto] = useState("");
+  const [diaVencimento, setDiaVencimento] = useState(10);
+  const [valorVariavel, setValorVariavel] = useState(false);
+  const [salvando, setSalvando] = useState(false);
+
+  // Modal pagar conta fixa (permite informar valor real de consumo para água/luz)
+  const [itemPagando, setItemPagando] = useState<ItemContaFixaMes | null>(null);
+  const [valorRealPagamento, setValorRealPagamento] = useState("");
+
+  // Modal Reajuste (aluguel, internet, etc.)
+  const [itemReajustando, setItemReajustando] = useState<ItemContaFixaMes | null>(null);
+  const [novoValorReajuste, setNovoValorReajuste] = useState("");
+  const [compInicioReajuste, setCompInicioReajuste] = useState(resumo.competencia);
+  const [motivoReajuste, setMotivoReajuste] = useState("");
+
+  const contaPrincipal =
+    ctx.contas.find((c) => c.con_tipo === "corrente") ?? ctx.contas[0];
+  const catMoradia =
+    ctx.categorias.find((c) => c.cat_nome.toLowerCase().includes("moradia")) ??
+    ctx.categorias.find((c) => c.cat_tipo === "saida");
+
+  const parseNum = (v: string) =>
+    Number(v.replace(/\./g, "").replace(",", ".")) || 0;
+
+  async function criarContaFixa(e: React.FormEvent) {
+    e.preventDefault();
+    setSalvando(true);
+    try {
+      const { error } = await supabase.from("tb_contas_fixas").insert({
+        fix_fam_id: ctx.familia.fam_id,
+        fix_cat_id: catMoradia?.cat_id ?? null,
+        fix_con_id: contaPrincipal?.con_id ?? null,
+        fix_nome: nome.trim(),
+        fix_valor_previsto: parseNum(valorPrevisto),
+        fix_dia_vencimento: diaVencimento,
+        fix_valor_variavel: valorVariavel,
+      });
+      if (error) throw error;
+      setNome("");
+      setValorPrevisto("");
+      setValorVariavel(false);
+      setModalNova(false);
+      await onAtualizar();
+    } finally {
+      setSalvando(false);
+    }
+  }
+
+  async function confirmarPagamento(e: React.FormEvent) {
+    e.preventDefault();
+    if (!itemPagando) return;
+    setSalvando(true);
+    try {
+      const val = parseNum(valorRealPagamento);
+      if (val <= 0) return;
+
+      const { error } = await supabase.from("tb_lancamentos").insert({
+        lan_fam_id: ctx.familia.fam_id,
+        lan_usu_id: ctx.usuario.usu_id,
+        lan_cat_id: itemPagando.contaFixa.fix_cat_id ?? catMoradia?.cat_id ?? null,
+        lan_con_id: itemPagando.contaFixa.fix_con_id ?? contaPrincipal?.con_id ?? null,
+        lan_fix_id: itemPagando.contaFixa.fix_id,
+        lan_tipo: "saida",
+        lan_forma_pagamento: "pix",
+        lan_descricao: itemPagando.contaFixa.fix_nome,
+        lan_valor: val,
+        lan_data: hojeIso(),
+        lan_competencia: resumo.competencia,
+        lan_status: "pago",
+        lan_origem: "manual",
+      });
+      if (error) throw error;
+
+      setItemPagando(null);
+      await onAtualizar();
+    } finally {
+      setSalvando(false);
+    }
+  }
+
+  async function desmarcarPagamento(lanId: string) {
+    await supabase.from("tb_lancamentos").delete().eq("lan_id", lanId);
+    await onAtualizar();
+  }
+
+  async function salvarReajuste(e: React.FormEvent) {
+    e.preventDefault();
+    if (!itemReajustando) return;
+    setSalvando(true);
+    try {
+      const novoVal = parseNum(novoValorReajuste);
+      if (novoVal <= 0) return;
+
+      const { error } = await supabase.from("tb_reajustes_fixos").insert({
+        rea_fam_id: ctx.familia.fam_id,
+        rea_fix_id: itemReajustando.contaFixa.fix_id,
+        rea_valor_anterior: itemReajustando.valorEsperado,
+        rea_valor_novo: novoVal,
+        rea_competencia_inicio: compInicioReajuste,
+        rea_motivo: motivoReajuste.trim() || null,
+      });
+      if (error) throw error;
+
+      setItemReajustando(null);
+      setNovoValorReajuste("");
+      setMotivoReajuste("");
+      await onAtualizar();
+    } finally {
+      setSalvando(false);
+    }
+  }
+
+  async function arquivarContaFixa(fixId: string) {
+    if (!confirm("Remover esta conta fixa dos próximos meses?")) return;
+    await supabase
+      .from("tb_contas_fixas")
+      .update({ fix_ativa: false })
+      .eq("fix_id", fixId);
+    await onAtualizar();
+  }
+
+  return (
+    <div className="space-y-5">
+      <div className="flex items-center justify-between">
+        <div>
+          <h2 className="text-lg font-bold text-slate-900">Contas Fixas</h2>
+          <p className="text-xs text-slate-500">
+            Aluguel, internet (com reajustes) e consumo variável (água, luz)
+          </p>
+        </div>
+        <button
+          onClick={() => setModalNova(true)}
+          className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+        >
+          <Plus className="w-4 h-4" />
+          Nova Conta
+        </button>
+      </div>
+
+      {/* Resumo */}
+      <div className="grid grid-cols-2 gap-3">
+        <div className="bg-white rounded-2xl p-4 border border-slate-100 shadow-sm">
+          <p className="text-xs text-slate-500">Total previsto no mês</p>
+          <p className="text-xl font-bold text-slate-900 mt-1">
+            {formatarMoeda(resumo.totalContasFixas)}
+          </p>
+        </div>
+        <div className="bg-white rounded-2xl p-4 border border-slate-100 shadow-sm">
+          <p className="text-xs text-slate-500">Já pago</p>
+          <p className="text-xl font-bold text-emerald-600 mt-1">
+            {formatarMoeda(resumo.totalContasFixasPagas)}
+          </p>
+        </div>
+      </div>
+
+      {/* Lista */}
+      {resumo.contasFixasMes.length === 0 ? (
+        <div className="bg-white rounded-2xl p-8 text-center border border-dashed border-slate-200">
+          <p className="text-sm font-semibold text-slate-700">
+            Nenhuma conta fixa cadastrada
+          </p>
+          <p className="text-xs text-slate-500 mt-1 mb-4">
+            Cadastre aluguel, água, luz e internet para o sistema já descontar do seu
+            Saldo Livre Real.
+          </p>
+          <button
+            onClick={() => setModalNova(true)}
+            className="px-4 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-semibold cursor-pointer"
+          >
+            Adicionar Aluguel / Contas
+          </button>
+        </div>
+      ) : (
+        <div className="space-y-2.5">
+          {resumo.contasFixasMes.map((item) => (
+            <div
+              key={item.contaFixa.fix_id}
+              className="bg-white rounded-2xl p-4 border border-slate-100 shadow-sm"
+            >
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <button
+                    onClick={() => {
+                      if (item.pago && item.lancamento) {
+                        desmarcarPagamento(item.lancamento.lan_id);
+                      } else {
+                        setItemPagando(item);
+                        setValorRealPagamento(
+                          item.valorEsperado.toFixed(2).replace(".", ",")
+                        );
+                      }
+                    }}
+                    className="shrink-0 cursor-pointer"
+                    title={item.pago ? "Desmarcar pagamento" : "Marcar como pago"}
+                  >
+                    {item.pago ? (
+                      <CheckCircle2 className="w-6 h-6 text-emerald-500" />
+                    ) : (
+                      <Circle className="w-6 h-6 text-slate-300 hover:text-emerald-500" />
+                    )}
+                  </button>
+
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <p
+                        className={`text-sm font-bold truncate ${
+                          item.pago ? "text-slate-400 line-through" : "text-slate-900"
+                        }`}
+                      >
+                        {item.contaFixa.fix_nome}
+                      </p>
+                      {item.contaFixa.fix_valor_variavel ? (
+                        <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-sky-50 text-sky-700 text-[10px] font-semibold">
+                          <Droplets className="w-2.5 h-2.5" />
+                          Consumo
+                        </span>
+                      ) : (
+                        <span className="px-1.5 py-0.5 rounded-md bg-slate-100 text-slate-600 text-[10px] font-semibold">
+                          Fixo
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-slate-400">
+                      Vence dia {item.contaFixa.fix_dia_vencimento}
+                      {item.pago ? " • Pago neste mês" : " • Pendente"}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="text-right shrink-0">
+                  <p className="text-sm font-bold text-slate-900">
+                    {formatarMoeda(item.pago ? item.valorPago : item.valorEsperado)}
+                  </p>
+                  <div className="flex items-center justify-end gap-2 mt-1">
+                    {!item.contaFixa.fix_valor_variavel && (
+                      <button
+                        onClick={() => {
+                          setItemReajustando(item);
+                          setNovoValorReajuste(
+                            item.valorEsperado.toFixed(2).replace(".", ",")
+                          );
+                          setCompInicioReajuste(resumo.competencia);
+                        }}
+                        className="text-[11px] font-semibold text-indigo-600 hover:text-indigo-800 flex items-center gap-0.5 cursor-pointer"
+                      >
+                        <TrendingUp className="w-3 h-3" />
+                        Reajustar
+                      </button>
+                    )}
+                    <button
+                      onClick={() => arquivarContaFixa(item.contaFixa.fix_id)}
+                      className="text-slate-300 hover:text-rose-500 cursor-pointer"
+                      title="Arquivar"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {item.historicoReajustes.length > 0 && (
+                <div className="mt-3 pt-2.5 border-t border-slate-50 flex items-center gap-1.5 text-[11px] text-slate-400">
+                  <History className="w-3 h-3 text-indigo-400 shrink-0" />
+                  <span>
+                    Último reajuste em{" "}
+                    <strong className="text-slate-600">
+                      {formatarCompetencia(
+                        item.historicoReajustes[0].rea_competencia_inicio
+                      )}
+                    </strong>
+                    : {formatarMoeda(Number(item.historicoReajustes[0].rea_valor_anterior))} →{" "}
+                    {formatarMoeda(Number(item.historicoReajustes[0].rea_valor_novo))}
+                    {item.historicoReajustes[0].rea_motivo
+                      ? ` (${item.historicoReajustes[0].rea_motivo})`
+                      : ""}
+                  </span>
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Modal Nova Conta Fixa */}
+      {modalNova && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="bg-white w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl p-6 shadow-2xl">
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="text-base font-bold text-slate-900">Nova Conta Fixa</h3>
+              <button
+                onClick={() => setModalNova(false)}
+                className="p-1.5 rounded-full hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-5 h-5 text-slate-500" />
+              </button>
+            </div>
+
+            <form onSubmit={criarContaFixa} className="space-y-3.5">
+              <div>
+                <label className="block text-xs font-semibold text-slate-500 mb-1">
+                  Nome da Conta
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={nome}
+                  onChange={(e) => setNome(e.target.value)}
+                  placeholder="Ex: Aluguel, Energia, Água, Internet"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-500 mb-1">
+                    {valorVariavel ? "Média Mensal (R$)" : "Valor Fixo (R$)"}
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    inputMode="decimal"
+                    value={valorPrevisto}
+                    onChange={(e) => setValorPrevisto(e.target.value)}
+                    placeholder="1200,00"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-500 mb-1">
+                    Dia Vencimento
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={31}
+                    value={diaVencimento}
+                    onChange={(e) => setDiaVencimento(Number(e.target.value))}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm"
+                  />
+                </div>
+              </div>
+
+              <label className="flex items-start gap-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={valorVariavel}
+                  onChange={(e) => setValorVariavel(e.target.checked)}
+                  className="mt-0.5 accent-emerald-600"
+                />
+                <span className="text-xs text-slate-700">
+                  <strong>Conta de consumo variável (Água / Luz)</strong>
+                  <span className="block text-slate-500 text-[11px]">
+                    O valor muda todo mês conforme consumo — você informa o valor exato
+                    na hora de marcar como paga.
+                  </span>
+                </span>
+              </label>
+
+              <button
+                type="submit"
+                disabled={salvando}
+                className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-sm cursor-pointer disabled:opacity-50"
+              >
+                {salvando ? "Salvando..." : "Salvar Conta Fixa"}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Confirmar Pagamento */}
+      {itemPagando && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="bg-white w-full sm:max-w-sm rounded-t-3xl sm:rounded-3xl p-6 shadow-2xl">
+            <div className="flex items-center justify-between mb-3">
+              <h3 className="text-base font-bold text-slate-900">
+                Pagar {itemPagando.contaFixa.fix_nome}
+              </h3>
+              <button
+                onClick={() => setItemPagando(null)}
+                className="p-1.5 rounded-full hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-5 h-5 text-slate-500" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-500 mb-4">
+              {itemPagando.contaFixa.fix_valor_variavel
+                ? "Informe o valor exato que veio na conta deste mês:"
+                : "Confirme o valor pago neste mês:"}
+            </p>
+            <form onSubmit={confirmarPagamento} className="space-y-4">
+              <input
+                type="text"
+                required
+                inputMode="decimal"
+                value={valorRealPagamento}
+                onChange={(e) => setValorRealPagamento(e.target.value)}
+                className="w-full px-4 py-3 rounded-xl border border-slate-200 text-lg font-bold text-center"
+              />
+              <button
+                type="submit"
+                disabled={salvando}
+                className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-sm cursor-pointer"
+              >
+                {salvando ? "Registrando..." : "Confirmar Pagamento"}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Reajuste (valor deste mês em diante) */}
+      {itemReajustando && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="bg-white w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl p-6 shadow-2xl">
+            <div className="flex items-center justify-between mb-3">
+              <h3 className="text-base font-bold text-slate-900">
+                Reajustar {itemReajustando.contaFixa.fix_nome}
+              </h3>
+              <button
+                onClick={() => setItemReajustando(null)}
+                className="p-1.5 rounded-full hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-5 h-5 text-slate-500" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-500 mb-4">
+              O novo valor passa a valer a partir do mês escolhido em diante, mantendo o
+              histórico dos meses anteriores intacto.
+            </p>
+
+            <form onSubmit={salvarReajuste} className="space-y-3.5">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-500 mb-1">
+                    Valor Atual
+                  </label>
+                  <input
+                    type="text"
+                    disabled
+                    value={formatarMoeda(itemReajustando.valorEsperado)}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-100 bg-slate-50 text-sm text-slate-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-500 mb-1">
+                    Novo Valor (R$)
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    inputMode="decimal"
+                    value={novoValorReajuste}
+                    onChange={(e) => setNovoValorReajuste(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-bold"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-500 mb-1">
+                  A partir do mês (AAAA-MM)
+                </label>
+                <input
+                  type="month"
+                  required
+                  value={compInicioReajuste}
+                  onChange={(e) => setCompInicioReajuste(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-500 mb-1">
+                  Motivo (opcional)
+                </label>
+                <input
+                  type="text"
+                  value={motivoReajuste}
+                  onChange={(e) => setMotivoReajuste(e.target.value)}
+                  placeholder="Ex: Reajuste anual do aluguel / Upgrade plano"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={salvando}
+                className="w-full py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-sm cursor-pointer"
+              >
+                {salvando ? "Salvando reajuste..." : "Aplicar Reajuste"}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
