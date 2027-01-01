@@ -33,8 +33,9 @@ export function AbaContasFixas({ ctx, resumo, onAtualizar }: Props) {
   const [valorVariavel, setValorVariavel] = useState(false);
   const [salvando, setSalvando] = useState(false);
 
-  // Modal pagar conta fixa (permite informar valor real de consumo para água/luz)
+  // Modal pagar conta fixa OU informar valor da conta que chegou (pendente)
   const [itemPagando, setItemPagando] = useState<ItemContaFixaMes | null>(null);
+  const [modoModalValor, setModoModalValor] = useState<"pagar" | "pendente">("pagar");
   const [valorRealPagamento, setValorRealPagamento] = useState("");
 
   // Modal Reajuste (aluguel, internet, etc.)
@@ -76,7 +77,7 @@ export function AbaContasFixas({ ctx, resumo, onAtualizar }: Props) {
     }
   }
 
-  async function confirmarPagamento(e: React.FormEvent) {
+  async function confirmarValorOuPagamento(e: React.FormEvent) {
     e.preventDefault();
     if (!itemPagando) return;
     setSalvando(true);
@@ -84,22 +85,36 @@ export function AbaContasFixas({ ctx, resumo, onAtualizar }: Props) {
       const val = parseNum(valorRealPagamento);
       if (val <= 0) return;
 
-      const { error } = await supabase.from("tb_lancamentos").insert({
-        lan_fam_id: ctx.familia.fam_id,
-        lan_usu_id: ctx.usuario.usu_id,
-        lan_cat_id: itemPagando.contaFixa.fix_cat_id ?? catMoradia?.cat_id ?? null,
-        lan_con_id: itemPagando.contaFixa.fix_con_id ?? contaPrincipal?.con_id ?? null,
-        lan_fix_id: itemPagando.contaFixa.fix_id,
-        lan_tipo: "saida",
-        lan_forma_pagamento: "pix",
-        lan_descricao: itemPagando.contaFixa.fix_nome,
-        lan_valor: val,
-        lan_data: hojeIso(),
-        lan_competencia: resumo.competencia,
-        lan_status: "pago",
-        lan_origem: "manual",
-      });
-      if (error) throw error;
+      const statusFinal = modoModalValor === "pagar" ? "pago" : "pendente";
+
+      if (itemPagando.lancamento) {
+        const { error } = await supabase
+          .from("tb_lancamentos")
+          .update({
+            lan_valor: val,
+            lan_status: statusFinal,
+            lan_data: hojeIso(),
+          })
+          .eq("lan_id", itemPagando.lancamento.lan_id);
+        if (error) throw error;
+      } else {
+        const { error } = await supabase.from("tb_lancamentos").insert({
+          lan_fam_id: ctx.familia.fam_id,
+          lan_usu_id: ctx.usuario.usu_id,
+          lan_cat_id: itemPagando.contaFixa.fix_cat_id ?? catMoradia?.cat_id ?? null,
+          lan_con_id: itemPagando.contaFixa.fix_con_id ?? contaPrincipal?.con_id ?? null,
+          lan_fix_id: itemPagando.contaFixa.fix_id,
+          lan_tipo: "saida",
+          lan_forma_pagamento: "pix",
+          lan_descricao: itemPagando.contaFixa.fix_nome,
+          lan_valor: val,
+          lan_data: hojeIso(),
+          lan_competencia: resumo.competencia,
+          lan_status: statusFinal,
+          lan_origem: "manual",
+        });
+        if (error) throw error;
+      }
 
       setItemPagando(null);
       await onAtualizar();
@@ -214,6 +229,7 @@ export function AbaContasFixas({ ctx, resumo, onAtualizar }: Props) {
                       if (item.pago && item.lancamento) {
                         desmarcarPagamento(item.lancamento.lan_id);
                       } else {
+                        setModoModalValor("pagar");
                         setItemPagando(item);
                         setValorRealPagamento(
                           item.valorEsperado.toFixed(2).replace(".", ",")
@@ -252,7 +268,11 @@ export function AbaContasFixas({ ctx, resumo, onAtualizar }: Props) {
                     </div>
                     <p className="text-[11px] text-slate-400">
                       Vence dia {item.contaFixa.fix_dia_vencimento}
-                      {item.pago ? " • Pago neste mês" : " • Pendente"}
+                      {item.pago
+                        ? " • Pago neste mês"
+                        : item.valorDefinidoPendente
+                        ? " • Valor da fatura informado (a pagar)"
+                        : " • Pendente (valor estimado)"}
                     </p>
                   </div>
                 </div>
@@ -262,6 +282,20 @@ export function AbaContasFixas({ ctx, resumo, onAtualizar }: Props) {
                     {formatarMoeda(item.pago ? item.valorPago : item.valorEsperado)}
                   </p>
                   <div className="flex items-center justify-end gap-2 mt-1">
+                    {!item.pago && item.contaFixa.fix_valor_variavel && (
+                      <button
+                        onClick={() => {
+                          setModoModalValor("pendente");
+                          setItemPagando(item);
+                          setValorRealPagamento(
+                            item.valorEsperado.toFixed(2).replace(".", ",")
+                          );
+                        }}
+                        className="text-[11px] font-semibold text-sky-600 hover:text-sky-800 cursor-pointer"
+                      >
+                        {item.valorDefinidoPendente ? "Alterar valor" : "Informar valor"}
+                      </button>
+                    )}
                     {!item.contaFixa.fix_valor_variavel && (
                       <button
                         onClick={() => {
@@ -398,13 +432,15 @@ export function AbaContasFixas({ ctx, resumo, onAtualizar }: Props) {
         </div>
       )}
 
-      {/* Modal Confirmar Pagamento */}
+      {/* Modal Confirmar Pagamento ou Informar Valor (Pendente) */}
       {itemPagando && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
           <div className="bg-white w-full sm:max-w-sm rounded-t-3xl sm:rounded-3xl p-6 shadow-2xl">
             <div className="flex items-center justify-between mb-3">
               <h3 className="text-base font-bold text-slate-900">
-                Pagar {itemPagando.contaFixa.fix_nome}
+                {modoModalValor === "pendente"
+                  ? `Valor de ${itemPagando.contaFixa.fix_nome}`
+                  : `Pagar ${itemPagando.contaFixa.fix_nome}`}
               </h3>
               <button
                 onClick={() => setItemPagando(null)}
@@ -414,11 +450,13 @@ export function AbaContasFixas({ ctx, resumo, onAtualizar }: Props) {
               </button>
             </div>
             <p className="text-xs text-slate-500 mb-4">
-              {itemPagando.contaFixa.fix_valor_variavel
-                ? "Informe o valor exato que veio na conta deste mês:"
+              {modoModalValor === "pendente"
+                ? "Informe quanto veio na conta deste mês. Ela continuará como Pendente (sem debitar do banco) até você pagar:"
+                : itemPagando.contaFixa.fix_valor_variavel
+                ? "Confirme o valor exato pago nesta conta:"
                 : "Confirme o valor pago neste mês:"}
             </p>
-            <form onSubmit={confirmarPagamento} className="space-y-4">
+            <form onSubmit={confirmarValorOuPagamento} className="space-y-4">
               <input
                 type="text"
                 required
@@ -430,9 +468,17 @@ export function AbaContasFixas({ ctx, resumo, onAtualizar }: Props) {
               <button
                 type="submit"
                 disabled={salvando}
-                className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-sm cursor-pointer"
+                className={`w-full py-3 rounded-xl text-white font-semibold text-sm cursor-pointer ${
+                  modoModalValor === "pendente"
+                    ? "bg-sky-600 hover:bg-sky-700"
+                    : "bg-emerald-600 hover:bg-emerald-700"
+                }`}
               >
-                {salvando ? "Registrando..." : "Confirmar Pagamento"}
+                {salvando
+                  ? "Salvando..."
+                  : modoModalValor === "pendente"
+                  ? "Salvar Valor (A Pagar)"
+                  : "Confirmar Pagamento"}
               </button>
             </form>
           </div>

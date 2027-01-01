@@ -25,10 +25,11 @@ interface Props {
   ctx: ContextoFinanceiro;
   resumo: ResumoFinanceiroMes;
   onMudarAba: (aba: Aba) => void;
+  onLancarEntrada: () => void;
   onAtualizar: () => Promise<void>;
 }
 
-export function AbaDashboard({ ctx, resumo, onMudarAba, onAtualizar }: Props) {
+export function AbaDashboard({ ctx, resumo, onMudarAba, onLancarEntrada, onAtualizar }: Props) {
   const supabase = createClient();
   const [mostrarDetalhesCartao, setMostrarDetalhesCartao] = useState(false);
 
@@ -39,7 +40,7 @@ export function AbaDashboard({ ctx, resumo, onMudarAba, onAtualizar }: Props) {
   const contasMap = new Map(ctx.contas.map((c) => [c.con_id, c]));
 
   const lancamentosMes = ctx.lancamentos
-    .filter((l) => l.lan_competencia === resumo.competencia)
+    .filter((l) => l.lan_competencia === resumo.competencia && l.lan_status === "pago")
     .filter((l) =>
       mostrarDetalhesCartao
         ? true
@@ -95,14 +96,21 @@ export function AbaDashboard({ ctx, resumo, onMudarAba, onAtualizar }: Props) {
           <div className="bg-white/5 rounded-2xl p-3">
             <p className="text-[11px] text-emerald-300 flex items-center gap-1">
               <ArrowDownLeft className="w-3.5 h-3.5" />
-              Entradas do Mês
+              Entradas Reais do Mês
             </p>
             <p className="text-lg font-bold mt-0.5">
-              {formatarMoeda(resumo.baseRenda)}
+              {formatarMoeda(resumo.entradasRecebidas)}
             </p>
-            <p className="text-[10px] text-slate-400">
-              {resumo.usandoSalarioPrevisto ? "Salário previsto" : "Recebido"}
-            </p>
+            {resumo.entradasRecebidas === 0 ? (
+              <button
+                onClick={onLancarEntrada}
+                className="mt-1 text-[11px] font-bold text-emerald-300 underline hover:text-emerald-200 cursor-pointer"
+              >
+                + Lançar salário / entrada
+              </button>
+            ) : (
+              <p className="text-[10px] text-slate-400">Valor real recebido</p>
+            )}
           </div>
 
           <div className="bg-white/5 rounded-2xl p-3">

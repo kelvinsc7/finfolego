@@ -72,6 +72,7 @@ export interface ResumoCaderneta {
 export interface ItemContaFixaMes {
   contaFixa: ContaFixa;
   valorEsperado: number;
+  valorDefinidoPendente: boolean;
   pago: boolean;
   valorPago: number;
   lancamento?: Lancamento;
@@ -133,17 +134,15 @@ export function calcularResumoMes(
   const compInicioFamilia = ctx.familia.fam_competencia_inicio || "2027-01";
   const antesDoInicio = competencia < compInicioFamilia;
 
-  // 1. Entradas do mês
+  // 1. Entradas do mês (sempre dinheiro REAL lançado — sem inflar com previsão)
   const entradasRecebidas = lancamentosMes
     .filter((l) => l.lan_tipo === "entrada")
     .reduce((acc, l) => acc + Number(l.lan_valor), 0);
 
-  const usandoSalarioPrevisto = entradasRecebidas === 0 && !antesDoInicio;
-  const baseRenda = usandoSalarioPrevisto
-    ? salarioPrevistoEfetivo(ctx.familia, competencia, ctx.reajustesSalario)
-    : entradasRecebidas;
+  const usandoSalarioPrevisto = false;
+  const baseRenda = entradasRecebidas;
 
-  // 2. Contas Fixas do mês (com reajustes e respeitando mês de início!)
+  // 2. Contas Fixas do mês (com reajustes, valor pendente informado e mês de início)
   const contasFixasMes: ItemContaFixaMes[] = ctx.contasFixas
     .filter((f) => {
       if (!f.fix_ativa) return false;
@@ -152,12 +151,15 @@ export function calcularResumoMes(
     })
     .sort((a, b) => a.fix_dia_vencimento - b.fix_dia_vencimento)
     .map((fix) => {
-      const valorEsperado = valorEfetivoContaFixa(
+      const valorBase = valorEfetivoContaFixa(
         fix,
         competencia,
         ctx.reajustesFixos
       );
       const lanc = lancamentosMes.find((l) => l.lan_fix_id === fix.fix_id);
+      const pago = Boolean(lanc && lanc.lan_status === "pago");
+      const valorDefinidoPendente = Boolean(lanc && lanc.lan_status === "pendente");
+      const valorEsperado = lanc ? Number(lanc.lan_valor) : valorBase;
       const historicoReajustes = ctx.reajustesFixos
         .filter((r) => r.rea_fix_id === fix.fix_id)
         .sort((a, b) =>
@@ -167,8 +169,9 @@ export function calcularResumoMes(
       return {
         contaFixa: fix,
         valorEsperado,
-        pago: Boolean(lanc && lanc.lan_status === "pago"),
-        valorPago: lanc ? Number(lanc.lan_valor) : 0,
+        valorDefinidoPendente,
+        pago,
+        valorPago: pago && lanc ? Number(lanc.lan_valor) : 0,
         lancamento: lanc,
         historicoReajustes,
       };

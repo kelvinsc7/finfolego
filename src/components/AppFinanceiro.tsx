@@ -52,7 +52,13 @@ export function AppFinanceiro() {
   const [aba, setAba] = useState<Aba>("inicio");
   const [competencia, setCompetencia] = useState(() => competenciaAtual(30));
   const [modalLancamento, setModalLancamento] = useState(false);
+  const [tipoLancamentoInicial, setTipoLancamentoInicial] = useState<"saida" | "entrada">("saida");
   const [modalImportacao, setModalImportacao] = useState(false);
+
+  function abrirLancamento(tipo: "saida" | "entrada" = "saida") {
+    setTipoLancamentoInicial(tipo);
+    setModalLancamento(true);
+  }
 
   const carregarDados = useCallback(async () => {
     const {
@@ -184,7 +190,7 @@ export function AppFinanceiro() {
         </div>
 
         <button
-          onClick={() => setModalLancamento(true)}
+          onClick={() => abrirLancamento("saida")}
           className="w-full py-3 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-bold text-sm flex items-center justify-center gap-2 mb-6 transition cursor-pointer shadow-lg shadow-emerald-500/20"
         >
           <Plus className="w-4 h-4 stroke-[2.5]" />
@@ -288,6 +294,7 @@ export function AppFinanceiro() {
               ctx={ctx}
               resumo={resumo}
               onMudarAba={setAba}
+              onLancarEntrada={() => abrirLancamento("entrada")}
               onAtualizar={carregarDados}
             />
           )}
@@ -326,7 +333,7 @@ export function AppFinanceiro() {
 
       {/* Botão Flutuante Mobile (+) */}
       <button
-        onClick={() => setModalLancamento(true)}
+        onClick={() => abrirLancamento("saida")}
         aria-label="Novo lançamento"
         className="md:hidden fixed right-4 bottom-20 z-40 w-14 h-14 rounded-full bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white shadow-xl shadow-emerald-600/30 flex items-center justify-center cursor-pointer"
       >
@@ -363,6 +370,7 @@ export function AppFinanceiro() {
         onFechar={() => setModalLancamento(false)}
         ctx={ctx}
         competenciaPadrao={competencia}
+        tipoInicial={tipoLancamentoInicial}
         onSalvo={carregarDados}
       />
 

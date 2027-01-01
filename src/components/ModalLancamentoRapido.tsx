@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { ContextoFinanceiro } from "@/types/financeiro";
 import {
@@ -25,6 +25,7 @@ interface Props {
   onFechar: () => void;
   ctx: ContextoFinanceiro;
   competenciaPadrao: string;
+  tipoInicial?: "saida" | "entrada";
   onSalvo: () => Promise<void>;
 }
 
@@ -33,6 +34,7 @@ export function ModalLancamentoRapido({
   onFechar,
   ctx,
   competenciaPadrao,
+  tipoInicial = "saida",
   onSalvo,
 }: Props) {
   const supabase = createClient();
@@ -48,9 +50,17 @@ export function ModalLancamentoRapido({
     cartoesAtivos.find((c) => c.car_principal) ?? cartoesAtivos[0];
   const cadernetasAtivas = ctx.cadernetas.filter((c) => c.cad_ativa);
 
-  const [tipo, setTipo] = useState<"saida" | "entrada">("saida");
+  const [tipo, setTipo] = useState<"saida" | "entrada">(tipoInicial);
   const [valorStr, setValorStr] = useState("");
   const [descricao, setDescricao] = useState("");
+  const [competenciaEntrada, setCompetenciaEntrada] = useState(competenciaPadrao);
+
+  useEffect(() => {
+    if (aberto) {
+      setTipo(tipoInicial);
+      setCompetenciaEntrada(competenciaPadrao);
+    }
+  }, [aberto, tipoInicial, competenciaPadrao]);
   const [forma, setForma] = useState<
     "pix" | "debito" | "credito" | "dinheiro" | "fiado"
   >("pix");
@@ -219,7 +229,7 @@ export function ModalLancamentoRapido({
                 : "Gasto"),
             lan_valor: Number(valorTotal.toFixed(2)),
             lan_data: data,
-            lan_competencia: competenciaPadrao,
+            lan_competencia: tipo === "entrada" ? competenciaEntrada : competenciaPadrao,
             lan_status: "pago",
             lan_origem: "manual",
           })
@@ -349,34 +359,62 @@ export function ModalLancamentoRapido({
                 type="date"
                 required
                 value={data}
-                onChange={(e) => setData(e.target.value)}
+                onChange={(e) => {
+                  const novaData = e.target.value;
+                  setData(novaData);
+                  // Se for entrada recebida a partir do dia 25 (ex: 30/12), sugere o mês seguinte (ex: 2027-01)
+                  if (tipo === "entrada" && novaData.length === 10) {
+                    const dia = Number(novaData.slice(8, 10));
+                    const ym = novaData.slice(0, 7);
+                    setCompetenciaEntrada(
+                      dia >= 25 ? adicionarMesesCompetencia(ym, 1) : ym
+                    );
+                  }
+                }}
                 className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm"
               />
             </div>
           </div>
 
-          {/* Entrada -> Conta destino */}
+          {/* Entrada -> Conta destino + Competência (mês de referência) */}
           {tipo === "entrada" && (
-            <div>
-              <label className="block text-xs font-semibold text-slate-500 mb-1">
-                Entrou em qual conta?
-              </label>
-              <select
-                value={contaId || contasBancarias[0]?.con_id || ""}
-                onChange={(e) => setContaId(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-sm"
-              >
-                {contasBancarias.map((c) => (
-                  <option key={c.con_id} value={c.con_id}>
-                    {c.con_nome} (Conta Bancária)
-                  </option>
-                ))}
-                {carteira && (
-                  <option value={carteira.con_id}>
-                    {carteira.con_nome}
-                  </option>
-                )}
-              </select>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 rounded-2xl bg-emerald-50/70 border border-emerald-100">
+              <div>
+                <label className="block text-xs font-semibold text-emerald-900 mb-1">
+                  Entrou em qual conta?
+                </label>
+                <select
+                  value={contaId || contasBancarias[0]?.con_id || ""}
+                  onChange={(e) => setContaId(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-emerald-200 bg-white text-sm"
+                >
+                  {contasBancarias.map((c) => (
+                    <option key={c.con_id} value={c.con_id}>
+                      {c.con_nome}
+                    </option>
+                  ))}
+                  {carteira && (
+                    <option value={carteira.con_id}>
+                      {carteira.con_nome}
+                    </option>
+                  )}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-emerald-900 mb-1">
+                  Vale para qual mês?
+                </label>
+                <input
+                  type="month"
+                  required
+                  value={competenciaEntrada}
+                  onChange={(e) => setCompetenciaEntrada(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-emerald-200 bg-white text-sm"
+                />
+              </div>
+              <p className="sm:col-span-2 text-[11px] text-emerald-800">
+                Ex.: salário recebido em 30/12 vale para pagar as contas de Janeiro.
+              </p>
             </div>
           )}
 
