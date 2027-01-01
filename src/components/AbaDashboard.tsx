@@ -254,6 +254,11 @@ export function AbaDashboard({ ctx, resumo, onMudarAba, onLancarEntrada, onAtual
                     }`}
                   >
                     {item.contaFixa.fix_nome}
+                    {item.totalParcelas && (
+                      <span className="ml-1.5 px-1.5 py-0.5 text-[10px] font-bold bg-rose-50 text-rose-700 rounded-md">
+                        {item.parcelaAtual}/{item.totalParcelas}
+                      </span>
+                    )}
                   </p>
                   <p className="text-[11px] text-slate-400 flex items-center gap-1">
                     {item.pago ? (

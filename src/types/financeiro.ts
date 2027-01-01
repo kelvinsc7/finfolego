@@ -71,6 +71,8 @@ export interface ContaFixa {
   fix_dia_vencimento: number;
   fix_valor_variavel: boolean;
   fix_competencia_inicio: string | null;
+  fix_total_parcelas: number | null;
+  fix_parcela_inicial: number;
   fix_ativa: boolean;
   fix_criado_em: string;
 }

@@ -25,12 +25,17 @@ interface Props {
 export function AbaContasFixas({ ctx, resumo, onAtualizar }: Props) {
   const supabase = createClient();
 
-  // Modal nova conta fixa
+  // Modal nova conta fixa / empréstimo
   const [modalNova, setModalNova] = useState(false);
+  const [tipoConta, setTipoConta] = useState<"fixa" | "variavel" | "emprestimo">("fixa");
   const [nome, setNome] = useState("");
   const [valorPrevisto, setValorPrevisto] = useState("");
   const [diaVencimento, setDiaVencimento] = useState(10);
-  const [valorVariavel, setValorVariavel] = useState(false);
+  const [compInicioConta, setCompInicioConta] = useState(
+    ctx.familia.fam_competencia_inicio || "2027-01"
+  );
+  const [totalParcelas, setTotalParcelas] = useState(12);
+  const [parcelaInicial, setParcelaInicial] = useState(1);
   const [salvando, setSalvando] = useState(false);
 
   // Modal pagar conta fixa OU informar valor da conta que chegou (pendente)
@@ -64,12 +69,20 @@ export function AbaContasFixas({ ctx, resumo, onAtualizar }: Props) {
         fix_nome: nome.trim(),
         fix_valor_previsto: parseNum(valorPrevisto),
         fix_dia_vencimento: diaVencimento,
-        fix_valor_variavel: valorVariavel,
+        fix_valor_variavel: tipoConta === "variavel",
+        fix_competencia_inicio:
+          tipoConta === "emprestimo" ? compInicioConta : null,
+        fix_total_parcelas:
+          tipoConta === "emprestimo" ? Math.max(1, totalParcelas) : null,
+        fix_parcela_inicial:
+          tipoConta === "emprestimo" ? Math.max(1, parcelaInicial) : 1,
       });
       if (error) throw error;
       setNome("");
       setValorPrevisto("");
-      setValorVariavel(false);
+      setTipoConta("fixa");
+      setTotalParcelas(12);
+      setParcelaInicial(1);
       setModalNova(false);
       await onAtualizar();
     } finally {
@@ -168,9 +181,9 @@ export function AbaContasFixas({ ctx, resumo, onAtualizar }: Props) {
     <div className="space-y-5">
       <div className="flex items-center justify-between">
         <div>
-          <h2 className="text-lg font-bold text-slate-900">Contas Fixas</h2>
+          <h2 className="text-lg font-bold text-slate-900">Contas Fixas & Empréstimos</h2>
           <p className="text-xs text-slate-500">
-            Aluguel, internet (com reajustes) e consumo variável (água, luz)
+            Aluguel, internet (com reajustes), consumo (água/luz) e empréstimos parcelados
           </p>
         </div>
         <button
@@ -255,7 +268,11 @@ export function AbaContasFixas({ ctx, resumo, onAtualizar }: Props) {
                       >
                         {item.contaFixa.fix_nome}
                       </p>
-                      {item.contaFixa.fix_valor_variavel ? (
+                      {item.totalParcelas ? (
+                        <span className="px-1.5 py-0.5 rounded-md bg-rose-50 text-rose-700 text-[10px] font-bold">
+                          Empréstimo {item.parcelaAtual}/{item.totalParcelas}
+                        </span>
+                      ) : item.contaFixa.fix_valor_variavel ? (
                         <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-sky-50 text-sky-700 text-[10px] font-semibold">
                           <Droplets className="w-2.5 h-2.5" />
                           Consumo
@@ -272,7 +289,14 @@ export function AbaContasFixas({ ctx, resumo, onAtualizar }: Props) {
                         ? " • Pago neste mês"
                         : item.valorDefinidoPendente
                         ? " • Valor da fatura informado (a pagar)"
-                        : " • Pendente (valor estimado)"}
+                        : " • Pendente"}
+                      {item.saldoRestanteEmprestimo !== undefined &&
+                        item.saldoRestanteEmprestimo > 0 && (
+                          <span className="text-rose-600 font-medium">
+                            {" "}
+                            • Falta quitar {formatarMoeda(item.saldoRestanteEmprestimo)}
+                          </span>
+                        )}
                     </p>
                   </div>
                 </div>
@@ -296,7 +320,7 @@ export function AbaContasFixas({ ctx, resumo, onAtualizar }: Props) {
                         {item.valorDefinidoPendente ? "Alterar valor" : "Informar valor"}
                       </button>
                     )}
-                    {!item.contaFixa.fix_valor_variavel && (
+                    {!item.contaFixa.fix_valor_variavel && !item.totalParcelas && (
                       <button
                         onClick={() => {
                           setItemReajustando(item);
@@ -361,6 +385,36 @@ export function AbaContasFixas({ ctx, resumo, onAtualizar }: Props) {
 
             <form onSubmit={criarContaFixa} className="space-y-3.5">
               <div>
+                <label className="block text-xs font-semibold text-slate-500 mb-1.5">
+                  Tipo de Conta
+                </label>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      { id: "fixa", label: "Fixa" },
+                      { id: "variavel", label: "Água / Luz" },
+                      { id: "emprestimo", label: "Empréstimo" },
+                    ] as const
+                  ).map((t) => (
+                    <button
+                      type="button"
+                      key={t.id}
+                      onClick={() => setTipoConta(t.id)}
+                      className={`py-2 rounded-xl text-xs font-semibold border cursor-pointer transition ${
+                        tipoConta === t.id
+                          ? t.id === "emprestimo"
+                            ? "bg-rose-600 text-white border-rose-600"
+                            : "bg-slate-900 text-white border-slate-900"
+                          : "bg-white text-slate-600 border-slate-200"
+                      }`}
+                    >
+                      {t.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
                 <label className="block text-xs font-semibold text-slate-500 mb-1">
                   Nome da Conta
                 </label>
@@ -369,7 +423,13 @@ export function AbaContasFixas({ ctx, resumo, onAtualizar }: Props) {
                   required
                   value={nome}
                   onChange={(e) => setNome(e.target.value)}
-                  placeholder="Ex: Aluguel, Energia, Água, Internet"
+                  placeholder={
+                    tipoConta === "emprestimo"
+                      ? "Ex: Empréstimo Mercado Pago"
+                      : tipoConta === "variavel"
+                      ? "Ex: Energia, Água"
+                      : "Ex: Aluguel, Internet"
+                  }
                   className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm"
                 />
               </div>
@@ -377,7 +437,11 @@ export function AbaContasFixas({ ctx, resumo, onAtualizar }: Props) {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-500 mb-1">
-                    {valorVariavel ? "Média Mensal (R$)" : "Valor Fixo (R$)"}
+                    {tipoConta === "variavel"
+                      ? "Média Mensal (R$)"
+                      : tipoConta === "emprestimo"
+                      ? "Valor da Parcela (R$)"
+                      : "Valor Fixo (R$)"}
                   </label>
                   <input
                     type="text"
@@ -385,7 +449,7 @@ export function AbaContasFixas({ ctx, resumo, onAtualizar }: Props) {
                     inputMode="decimal"
                     value={valorPrevisto}
                     onChange={(e) => setValorPrevisto(e.target.value)}
-                    placeholder="1200,00"
+                    placeholder="450,00"
                     className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm"
                   />
                 </div>
@@ -404,28 +468,64 @@ export function AbaContasFixas({ ctx, resumo, onAtualizar }: Props) {
                 </div>
               </div>
 
-              <label className="flex items-start gap-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={valorVariavel}
-                  onChange={(e) => setValorVariavel(e.target.checked)}
-                  className="mt-0.5 accent-emerald-600"
-                />
-                <span className="text-xs text-slate-700">
-                  <strong>Conta de consumo variável (Água / Luz)</strong>
-                  <span className="block text-slate-500 text-[11px]">
-                    O valor muda todo mês conforme consumo — você informa o valor exato
-                    na hora de marcar como paga.
-                  </span>
-                </span>
-              </label>
+              {tipoConta === "emprestimo" && (
+                <div className="p-3.5 rounded-2xl bg-rose-50/70 border border-rose-100 space-y-3">
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-rose-900 mb-1">
+                        Parcela inicial
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={360}
+                        value={parcelaInicial}
+                        onChange={(e) => setParcelaInicial(Number(e.target.value))}
+                        className="w-full px-3 py-2 rounded-xl border border-rose-200 bg-white text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-rose-900 mb-1">
+                        Total de parcelas
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={360}
+                        value={totalParcelas}
+                        onChange={(e) => setTotalParcelas(Number(e.target.value))}
+                        className="w-full px-3 py-2 rounded-xl border border-rose-200 bg-white text-sm"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-rose-900 mb-1">
+                      Mês dessa parcela inicial
+                    </label>
+                    <input
+                      type="month"
+                      value={compInicioConta}
+                      onChange={(e) => setCompInicioConta(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-rose-200 bg-white text-sm"
+                    />
+                  </div>
+                  <p className="text-[11px] text-rose-800">
+                    Ex.: se já pagou 3 parcelas e em Jan/2027 será a 4ª de 12, coloque
+                    Parcela inicial = <strong>4</strong> e Total = <strong>12</strong>.
+                  </p>
+                </div>
+              )}
 
               <button
                 type="submit"
                 disabled={salvando}
                 className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-sm cursor-pointer disabled:opacity-50"
               >
-                {salvando ? "Salvando..." : "Salvar Conta Fixa"}
+                {salvando
+                  ? "Salvando..."
+                  : tipoConta === "emprestimo"
+                  ? "Salvar Empréstimo"
+                  : "Salvar Conta Fixa"}
               </button>
             </form>
           </div>

@@ -69,12 +69,21 @@ export interface ResumoCaderneta {
   pagamentosMes: PagamentoCaderneta[];
 }
 
+function diffMesesCompetencia(compInicio: string, compAlvo: string): number {
+  const [a1, m1] = compInicio.split("-").map(Number);
+  const [a2, m2] = compAlvo.split("-").map(Number);
+  return (a2 - a1) * 12 + (m2 - m1);
+}
+
 export interface ItemContaFixaMes {
   contaFixa: ContaFixa;
   valorEsperado: number;
   valorDefinidoPendente: boolean;
   pago: boolean;
   valorPago: number;
+  parcelaAtual?: number;
+  totalParcelas?: number;
+  saldoRestanteEmprestimo?: number;
   lancamento?: Lancamento;
   historicoReajustes: ReajusteFixo[];
 }
@@ -142,15 +151,22 @@ export function calcularResumoMes(
   const usandoSalarioPrevisto = false;
   const baseRenda = entradasRecebidas;
 
-  // 2. Contas Fixas do mês (com reajustes, valor pendente informado e mês de início)
+  // 2. Contas Fixas e Empréstimos do mês (com reajustes, valor pendente, mês de início e término de parcelas)
   const contasFixasMes: ItemContaFixaMes[] = ctx.contasFixas
     .filter((f) => {
       if (!f.fix_ativa) return false;
       const inicioConta = f.fix_competencia_inicio || compInicioFamilia;
-      return competencia >= inicioConta;
+      if (competencia < inicioConta) return false;
+      if (f.fix_total_parcelas && f.fix_total_parcelas > 0) {
+        const diff = diffMesesCompetencia(inicioConta, competencia);
+        const parcela = (f.fix_parcela_inicial || 1) + diff;
+        if (parcela > f.fix_total_parcelas) return false;
+      }
+      return true;
     })
     .sort((a, b) => a.fix_dia_vencimento - b.fix_dia_vencimento)
     .map((fix) => {
+      const inicioConta = fix.fix_competencia_inicio || compInicioFamilia;
       const valorBase = valorEfetivoContaFixa(
         fix,
         competencia,
@@ -166,12 +182,30 @@ export function calcularResumoMes(
           b.rea_competencia_inicio.localeCompare(a.rea_competencia_inicio)
         );
 
+      let parcelaAtual: number | undefined;
+      let totalParcelas: number | undefined;
+      let saldoRestanteEmprestimo: number | undefined;
+
+      if (fix.fix_total_parcelas && fix.fix_total_parcelas > 0) {
+        const diff = diffMesesCompetencia(inicioConta, competencia);
+        parcelaAtual = (fix.fix_parcela_inicial || 1) + diff;
+        totalParcelas = fix.fix_total_parcelas;
+        const parcelasFaltando = Math.max(
+          0,
+          totalParcelas - parcelaAtual + (pago ? 0 : 1)
+        );
+        saldoRestanteEmprestimo = parcelasFaltando * valorEsperado;
+      }
+
       return {
         contaFixa: fix,
         valorEsperado,
         valorDefinidoPendente,
         pago,
         valorPago: pago && lanc ? Number(lanc.lan_valor) : 0,
+        parcelaAtual,
+        totalParcelas,
+        saldoRestanteEmprestimo,
         lancamento: lanc,
         historicoReajustes,
       };
