@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { createClient } from "@/lib/supabase/client";
-import { ContextoFinanceiro } from "@/types/financeiro";
+import { ContaFixa, ContextoFinanceiro } from "@/types/financeiro";
 import { ItemContaFixaMes, ResumoFinanceiroMes } from "@/lib/calculos";
 import { formatarCompetencia, formatarMoeda, hojeIso } from "@/lib/format";
 import {
@@ -13,7 +13,9 @@ import {
   Droplets,
   X,
   Trash2,
+  Pencil,
   History,
+  Sparkles,
 } from "lucide-react";
 
 interface Props {
@@ -25,8 +27,9 @@ interface Props {
 export function AbaContasFixas({ ctx, resumo, onAtualizar }: Props) {
   const supabase = createClient();
 
-  // Modal nova conta fixa / empréstimo
+  // Modal criar/editar conta fixa / empréstimo
   const [modalNova, setModalNova] = useState(false);
+  const [editandoFixId, setEditandoFixId] = useState<string | null>(null);
   const [tipoConta, setTipoConta] = useState<"fixa" | "variavel" | "emprestimo">("fixa");
   const [nome, setNome] = useState("");
   const [valorPrevisto, setValorPrevisto] = useState("");
@@ -42,6 +45,7 @@ export function AbaContasFixas({ ctx, resumo, onAtualizar }: Props) {
   const [itemPagando, setItemPagando] = useState<ItemContaFixaMes | null>(null);
   const [modoModalValor, setModoModalValor] = useState<"pagar" | "pendente">("pagar");
   const [valorRealPagamento, setValorRealPagamento] = useState("");
+  const [descontoAntecipacao, setDescontoAntecipacao] = useState("");
 
   // Modal Reajuste (aluguel, internet, etc.)
   const [itemReajustando, setItemReajustando] = useState<ItemContaFixaMes | null>(null);
@@ -58,14 +62,43 @@ export function AbaContasFixas({ ctx, resumo, onAtualizar }: Props) {
   const parseNum = (v: string) =>
     Number(v.replace(/\./g, "").replace(",", ".")) || 0;
 
-  async function criarContaFixa(e: React.FormEvent) {
+  function abrirNovaConta() {
+    setEditandoFixId(null);
+    setTipoConta("fixa");
+    setNome("");
+    setValorPrevisto("");
+    setDiaVencimento(10);
+    setCompInicioConta(ctx.familia.fam_competencia_inicio || "2027-01");
+    setTotalParcelas(12);
+    setParcelaInicial(1);
+    setModalNova(true);
+  }
+
+  function abrirEditarConta(fix: ContaFixa) {
+    setEditandoFixId(fix.fix_id);
+    setTipoConta(
+      fix.fix_total_parcelas
+        ? "emprestimo"
+        : fix.fix_valor_variavel
+        ? "variavel"
+        : "fixa"
+    );
+    setNome(fix.fix_nome);
+    setValorPrevisto(Number(fix.fix_valor_previsto || 0).toFixed(2).replace(".", ","));
+    setDiaVencimento(fix.fix_dia_vencimento);
+    setCompInicioConta(
+      fix.fix_competencia_inicio || ctx.familia.fam_competencia_inicio || "2027-01"
+    );
+    setTotalParcelas(fix.fix_total_parcelas ?? 12);
+    setParcelaInicial(fix.fix_parcela_inicial ?? 1);
+    setModalNova(true);
+  }
+
+  async function salvarContaFixa(e: React.FormEvent) {
     e.preventDefault();
     setSalvando(true);
     try {
-      const { error } = await supabase.from("tb_contas_fixas").insert({
-        fix_fam_id: ctx.familia.fam_id,
-        fix_cat_id: catMoradia?.cat_id ?? null,
-        fix_con_id: contaPrincipal?.con_id ?? null,
+      const payload = {
         fix_nome: nome.trim(),
         fix_valor_previsto: parseNum(valorPrevisto),
         fix_dia_vencimento: diaVencimento,
@@ -76,8 +109,25 @@ export function AbaContasFixas({ ctx, resumo, onAtualizar }: Props) {
           tipoConta === "emprestimo" ? Math.max(1, totalParcelas) : null,
         fix_parcela_inicial:
           tipoConta === "emprestimo" ? Math.max(1, parcelaInicial) : 1,
-      });
-      if (error) throw error;
+      };
+
+      if (editandoFixId) {
+        const { error } = await supabase
+          .from("tb_contas_fixas")
+          .update(payload)
+          .eq("fix_id", editandoFixId);
+        if (error) throw error;
+      } else {
+        const { error } = await supabase.from("tb_contas_fixas").insert({
+          fix_fam_id: ctx.familia.fam_id,
+          fix_cat_id: catMoradia?.cat_id ?? null,
+          fix_con_id: contaPrincipal?.con_id ?? null,
+          ...payload,
+        });
+        if (error) throw error;
+      }
+
+      setEditandoFixId(null);
       setNome("");
       setValorPrevisto("");
       setTipoConta("fixa");
@@ -99,6 +149,14 @@ export function AbaContasFixas({ ctx, resumo, onAtualizar }: Props) {
       if (val <= 0) return;
 
       const statusFinal = modoModalValor === "pagar" ? "pago" : "pendente";
+      const economia =
+        itemPagando.totalParcelas && modoModalValor === "pagar"
+          ? Math.max(0, Number((itemPagando.valorEsperado - val).toFixed(2)))
+          : 0;
+      const obs =
+        economia > 0
+          ? `Antecipação com desconto de ${formatarMoeda(economia)} (parcela original ${formatarMoeda(itemPagando.valorEsperado)})`
+          : null;
 
       if (itemPagando.lancamento) {
         const { error } = await supabase
@@ -107,6 +165,7 @@ export function AbaContasFixas({ ctx, resumo, onAtualizar }: Props) {
             lan_valor: val,
             lan_status: statusFinal,
             lan_data: hojeIso(),
+            lan_observacao: obs,
           })
           .eq("lan_id", itemPagando.lancamento.lan_id);
         if (error) throw error;
@@ -125,11 +184,13 @@ export function AbaContasFixas({ ctx, resumo, onAtualizar }: Props) {
           lan_competencia: resumo.competencia,
           lan_status: statusFinal,
           lan_origem: "manual",
+          lan_observacao: obs,
         });
         if (error) throw error;
       }
 
       setItemPagando(null);
+      setDescontoAntecipacao("");
       await onAtualizar();
     } finally {
       setSalvando(false);
@@ -187,7 +248,7 @@ export function AbaContasFixas({ ctx, resumo, onAtualizar }: Props) {
           </p>
         </div>
         <button
-          onClick={() => setModalNova(true)}
+          onClick={abrirNovaConta}
           className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
         >
           <Plus className="w-4 h-4" />
@@ -222,7 +283,7 @@ export function AbaContasFixas({ ctx, resumo, onAtualizar }: Props) {
             Saldo Livre Real.
           </p>
           <button
-            onClick={() => setModalNova(true)}
+            onClick={abrirNovaConta}
             className="px-4 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-semibold cursor-pointer"
           >
             Adicionar Aluguel / Contas
@@ -244,6 +305,7 @@ export function AbaContasFixas({ ctx, resumo, onAtualizar }: Props) {
                       } else {
                         setModoModalValor("pagar");
                         setItemPagando(item);
+                        setDescontoAntecipacao("");
                         setValorRealPagamento(
                           item.valorEsperado.toFixed(2).replace(".", ",")
                         );
@@ -336,6 +398,13 @@ export function AbaContasFixas({ ctx, resumo, onAtualizar }: Props) {
                       </button>
                     )}
                     <button
+                      onClick={() => abrirEditarConta(item.contaFixa)}
+                      className="text-slate-400 hover:text-indigo-600 cursor-pointer"
+                      title="Editar conta"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                    </button>
+                    <button
                       onClick={() => arquivarContaFixa(item.contaFixa.fix_id)}
                       className="text-slate-300 hover:text-rose-500 cursor-pointer"
                       title="Arquivar"
@@ -345,6 +414,13 @@ export function AbaContasFixas({ ctx, resumo, onAtualizar }: Props) {
                   </div>
                 </div>
               </div>
+
+              {item.pago && item.lancamento?.lan_observacao && (
+                <div className="mt-2.5 pt-2 border-t border-slate-50 flex items-center gap-1.5 text-[11px] text-emerald-700 font-medium">
+                  <Sparkles className="w-3 h-3 text-emerald-500 shrink-0" />
+                  <span>{item.lancamento.lan_observacao}</span>
+                </div>
+              )}
 
               {item.historicoReajustes.length > 0 && (
                 <div className="mt-3 pt-2.5 border-t border-slate-50 flex items-center gap-1.5 text-[11px] text-slate-400">
@@ -374,7 +450,9 @@ export function AbaContasFixas({ ctx, resumo, onAtualizar }: Props) {
         <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
           <div className="bg-white w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl p-6 shadow-2xl">
             <div className="flex items-center justify-between mb-4">
-              <h3 className="text-base font-bold text-slate-900">Nova Conta Fixa</h3>
+              <h3 className="text-base font-bold text-slate-900">
+                {editandoFixId ? "Editar Conta" : "Nova Conta Fixa"}
+              </h3>
               <button
                 onClick={() => setModalNova(false)}
                 className="p-1.5 rounded-full hover:bg-slate-100 cursor-pointer"
@@ -383,7 +461,7 @@ export function AbaContasFixas({ ctx, resumo, onAtualizar }: Props) {
               </button>
             </div>
 
-            <form onSubmit={criarContaFixa} className="space-y-3.5">
+            <form onSubmit={salvarContaFixa} className="space-y-3.5">
               <div>
                 <label className="block text-xs font-semibold text-slate-500 mb-1.5">
                   Tipo de Conta
@@ -523,6 +601,8 @@ export function AbaContasFixas({ ctx, resumo, onAtualizar }: Props) {
               >
                 {salvando
                   ? "Salvando..."
+                  : editandoFixId
+                  ? "Salvar Alterações"
                   : tipoConta === "emprestimo"
                   ? "Salvar Empréstimo"
                   : "Salvar Conta Fixa"}
@@ -557,14 +637,83 @@ export function AbaContasFixas({ ctx, resumo, onAtualizar }: Props) {
                 : "Confirme o valor pago neste mês:"}
             </p>
             <form onSubmit={confirmarValorOuPagamento} className="space-y-4">
-              <input
-                type="text"
-                required
-                inputMode="decimal"
-                value={valorRealPagamento}
-                onChange={(e) => setValorRealPagamento(e.target.value)}
-                className="w-full px-4 py-3 rounded-xl border border-slate-200 text-lg font-bold text-center"
-              />
+              {itemPagando.totalParcelas && modoModalValor === "pagar" && (
+                <div className="p-3 rounded-2xl bg-emerald-50/70 border border-emerald-100 space-y-2">
+                  <div className="flex items-center justify-between text-xs text-slate-600">
+                    <span>Valor original da parcela:</span>
+                    <strong>{formatarMoeda(itemPagando.valorEsperado)}</strong>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-emerald-800 mb-1">
+                      Desconto por antecipação (R$) — opcional
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={descontoAntecipacao}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        setDescontoAntecipacao(raw);
+                        const desc = parseNum(raw);
+                        const novoLiquido = Math.max(
+                          0,
+                          itemPagando.valorEsperado - desc
+                        );
+                        setValorRealPagamento(
+                          novoLiquido.toFixed(2).replace(".", ",")
+                        );
+                      }}
+                      placeholder="Ex: 35,00"
+                      className="w-full px-3 py-2 rounded-xl border border-emerald-200 bg-white text-sm font-semibold"
+                    />
+                  </div>
+                  {itemPagando.valorEsperado - parseNum(valorRealPagamento) > 0.01 && (
+                    <p className="text-[11px] font-bold text-emerald-700 flex items-center gap-1">
+                      <Sparkles className="w-3.5 h-3.5" />
+                      Economia de{" "}
+                      {formatarMoeda(
+                        itemPagando.valorEsperado - parseNum(valorRealPagamento)
+                      )}{" "}
+                      (
+                      {(
+                        ((itemPagando.valorEsperado -
+                          parseNum(valorRealPagamento)) /
+                          itemPagando.valorEsperado) *
+                        100
+                      ).toFixed(1)}
+                      % de desconto)
+                    </p>
+                  )}
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-500 mb-1 text-center">
+                  {modoModalValor === "pendente"
+                    ? "Valor da conta (R$)"
+                    : "Valor efetivamente pago (R$)"}
+                </label>
+                <input
+                  type="text"
+                  required
+                  inputMode="decimal"
+                  value={valorRealPagamento}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    setValorRealPagamento(raw);
+                    if (itemPagando.totalParcelas && modoModalValor === "pagar") {
+                      const diff = Math.max(
+                        0,
+                        itemPagando.valorEsperado - parseNum(raw)
+                      );
+                      setDescontoAntecipacao(
+                        diff > 0 ? diff.toFixed(2).replace(".", ",") : ""
+                      );
+                    }
+                  }}
+                  className="w-full px-4 py-3 rounded-xl border border-slate-200 text-lg font-bold text-center"
+                />
+              </div>
               <button
                 type="submit"
                 disabled={salvando}
