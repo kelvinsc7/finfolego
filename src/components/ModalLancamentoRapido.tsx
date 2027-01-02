@@ -54,13 +54,6 @@ export function ModalLancamentoRapido({
   const [valorStr, setValorStr] = useState("");
   const [descricao, setDescricao] = useState("");
   const [competenciaEntrada, setCompetenciaEntrada] = useState(competenciaPadrao);
-
-  useEffect(() => {
-    if (aberto) {
-      setTipo(tipoInicial);
-      setCompetenciaEntrada(competenciaPadrao);
-    }
-  }, [aberto, tipoInicial, competenciaPadrao]);
   const [forma, setForma] = useState<
     "pix" | "debito" | "credito" | "dinheiro" | "fiado"
   >("pix");
@@ -74,6 +67,10 @@ export function ModalLancamentoRapido({
   const [categoriaId, setCategoriaId] = useState<string>("");
   const [data, setData] = useState(hojeIso());
   const [parcelas, setParcelas] = useState(1);
+  const [statusLancamento, setStatusLancamento] = useState<"pago" | "pendente">("pago");
+  const [competenciaCartao, setCompetenciaCartao] = useState(() =>
+    calcularCompetenciaCartao(hojeIso(), cartaoPadrao?.car_dia_fechamento ?? 20)
+  );
 
   // Divisão / Reembolso
   const [temDivisao, setTemDivisao] = useState(false);
@@ -85,6 +82,20 @@ export function ModalLancamentoRapido({
 
   const [salvando, setSalvando] = useState(false);
   const [erro, setErro] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (aberto) {
+      setTipo(tipoInicial);
+      setCompetenciaEntrada(competenciaPadrao);
+      setStatusLancamento("pago");
+      const carAtual =
+        ctx.cartoes.find((c) => c.car_id === (cartaoId || cartaoPadrao?.car_id)) ??
+        cartaoPadrao;
+      setCompetenciaCartao(
+        calcularCompetenciaCartao(data, carAtual?.car_dia_fechamento ?? 20)
+      );
+    }
+  }, [aberto, tipoInicial, competenciaPadrao]);
 
   if (!aberto) return null;
 
@@ -150,10 +161,9 @@ export function ModalLancamentoRapido({
 
       if (tipo === "saida" && forma === "credito") {
         const cartao = ctx.cartoes.find((c) => c.car_id === cartaoEscolhido);
-        const compInicial = calcularCompetenciaCartao(
-          data,
-          cartao?.car_dia_fechamento ?? 20
-        );
+        const compInicial =
+          competenciaCartao ||
+          calcularCompetenciaCartao(data, cartao?.car_dia_fechamento ?? 20);
         const grupoId = parcelas > 1 ? crypto.randomUUID() : null;
 
         const linhas = Array.from({ length: parcelas }, (_, i) => ({
@@ -170,7 +180,7 @@ export function ModalLancamentoRapido({
           lan_parcela_grupo_id: grupoId,
           lan_parcela_atual: i + 1,
           lan_parcela_total: parcelas,
-          lan_status: "pago" as const,
+          lan_status: statusLancamento,
           lan_origem: "manual" as const,
         }));
 
@@ -230,7 +240,7 @@ export function ModalLancamentoRapido({
             lan_valor: Number(valorTotal.toFixed(2)),
             lan_data: data,
             lan_competencia: tipo === "entrada" ? competenciaEntrada : competenciaPadrao,
-            lan_status: "pago",
+            lan_status: statusLancamento,
             lan_origem: "manual",
           })
           .select("lan_id")
@@ -362,12 +372,25 @@ export function ModalLancamentoRapido({
                 onChange={(e) => {
                   const novaData = e.target.value;
                   setData(novaData);
-                  // Se for entrada recebida a partir do dia 25 (ex: 30/12), sugere o mês seguinte (ex: 2027-01)
-                  if (tipo === "entrada" && novaData.length === 10) {
-                    const dia = Number(novaData.slice(8, 10));
-                    const ym = novaData.slice(0, 7);
-                    setCompetenciaEntrada(
-                      dia >= 25 ? adicionarMesesCompetencia(ym, 1) : ym
+                  if (novaData.length === 10) {
+                    // Se for entrada recebida a partir do dia 25 (ex: 30/12), sugere o mês seguinte
+                    if (tipo === "entrada") {
+                      const dia = Number(novaData.slice(8, 10));
+                      const ym = novaData.slice(0, 7);
+                      setCompetenciaEntrada(
+                        dia >= 25 ? adicionarMesesCompetencia(ym, 1) : ym
+                      );
+                    }
+                    // Recalcula automaticamente a fatura do cartão pelo dia de fechamento
+                    const carAtual =
+                      ctx.cartoes.find(
+                        (c) => c.car_id === (cartaoId || cartaoPadrao?.car_id)
+                      ) ?? cartaoPadrao;
+                    setCompetenciaCartao(
+                      calcularCompetenciaCartao(
+                        novaData,
+                        carAtual?.car_dia_fechamento ?? 20
+                      )
                     );
                   }
                 }}
@@ -516,7 +539,35 @@ export function ModalLancamentoRapido({
             </div>
           )}
 
-          {/* Cartão + Parcelas */}
+          {/* Status: Pago ou A pagar */}
+          {forma !== "fiado" && (
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setStatusLancamento("pago")}
+                className={`py-2 rounded-xl text-xs font-semibold border transition cursor-pointer ${
+                  statusLancamento === "pago"
+                    ? "bg-emerald-600 text-white border-emerald-600"
+                    : "bg-white text-slate-600 border-slate-200"
+                }`}
+              >
+                {tipo === "entrada" ? "Recebido" : "Pago"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setStatusLancamento("pendente")}
+                className={`py-2 rounded-xl text-xs font-semibold border transition cursor-pointer ${
+                  statusLancamento === "pendente"
+                    ? "bg-amber-500 text-white border-amber-500"
+                    : "bg-white text-slate-600 border-slate-200"
+                }`}
+              >
+                {tipo === "entrada" ? "A receber" : "A pagar"}
+              </button>
+            </div>
+          )}
+
+          {/* Cartão + Parcelas + Fatura */}
           {tipo === "saida" && forma === "credito" && (
             <div className="p-3.5 rounded-2xl bg-indigo-50/70 border border-indigo-100 space-y-3">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -526,7 +577,16 @@ export function ModalLancamentoRapido({
                   </label>
                   <select
                     value={cartaoId || cartaoPadrao?.car_id || ""}
-                    onChange={(e) => setCartaoId(e.target.value)}
+                    onChange={(e) => {
+                      const novoId = e.target.value;
+                      setCartaoId(novoId);
+                      const car = ctx.cartoes.find((c) => c.car_id === novoId);
+                      if (car && data.length === 10) {
+                        setCompetenciaCartao(
+                          calcularCompetenciaCartao(data, car.car_dia_fechamento)
+                        );
+                      }
+                    }}
                     className="w-full px-3 py-2.5 rounded-xl border border-indigo-200 bg-white text-sm"
                   >
                     {cartoesAtivos.length === 0 ? (
@@ -534,7 +594,7 @@ export function ModalLancamentoRapido({
                     ) : (
                       cartoesAtivos.map((c) => (
                         <option key={c.car_id} value={c.car_id}>
-                          {c.car_nome}
+                          {c.car_nome} (fecha dia {c.car_dia_fechamento})
                         </option>
                       ))
                     )}
@@ -557,6 +617,24 @@ export function ModalLancamentoRapido({
                     ))}
                   </select>
                 </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-indigo-900 mb-1">
+                  Fatura de referência (calculada pelo fechamento)
+                </label>
+                <input
+                  type="month"
+                  required
+                  value={competenciaCartao}
+                  onChange={(e) => setCompetenciaCartao(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-indigo-200 bg-white text-sm font-semibold text-indigo-950"
+                />
+                {parcelas > 1 && (
+                  <p className="text-[11px] text-indigo-700 mt-1">
+                    A 1ª parcela entra nesta fatura e as demais nos meses seguintes.
+                  </p>
+                )}
               </div>
             </div>
           )}

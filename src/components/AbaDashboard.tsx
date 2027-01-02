@@ -39,6 +39,17 @@ export function AbaDashboard({ ctx, resumo, onMudarAba, onLancarEntrada, onAtual
   const cadernetasMap = new Map(ctx.cadernetas.map((c) => [c.cad_id, c]));
   const contasMap = new Map(ctx.contas.map((c) => [c.con_id, c]));
 
+  const lancamentosPendentesAvulsos = ctx.lancamentos
+    .filter(
+      (l) =>
+        l.lan_competencia === resumo.competencia &&
+        l.lan_status === "pendente" &&
+        !l.lan_fix_id &&
+        l.lan_forma_pagamento !== "credito" &&
+        l.lan_forma_pagamento !== "fiado"
+    )
+    .sort((a, b) => a.lan_data.localeCompare(b.lan_data));
+
   const lancamentosMes = ctx.lancamentos
     .filter((l) => l.lan_competencia === resumo.competencia && l.lan_status === "pago")
     .filter((l) =>
@@ -51,6 +62,14 @@ export function AbaDashboard({ ctx, resumo, onMudarAba, onLancarEntrada, onAtual
         b.lan_data.localeCompare(a.lan_data) ||
         b.lan_criado_em.localeCompare(a.lan_criado_em)
     );
+
+  async function marcarAvulsoComoPago(lanId: string) {
+    await supabase
+      .from("tb_lancamentos")
+      .update({ lan_status: "pago" })
+      .eq("lan_id", lanId);
+    await onAtualizar();
+  }
 
   async function excluirLancamento(lanId: string) {
     if (!confirm("Excluir este lançamento?")) return;
@@ -285,11 +304,55 @@ export function AbaDashboard({ ctx, resumo, onMudarAba, onLancarEntrada, onAtual
             </button>
           ))}
 
+          {/* Lançamentos avulsos marcados como A Pagar / A Receber */}
+          {lancamentosPendentesAvulsos.map((l) => (
+            <div
+              key={l.lan_id}
+              className="w-full py-3 flex items-center justify-between gap-3 px-1"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <button
+                  onClick={() => marcarAvulsoComoPago(l.lan_id)}
+                  title="Marcar como pago"
+                  className="w-9 h-9 rounded-xl bg-amber-50 hover:bg-emerald-50 text-amber-600 hover:text-emerald-600 flex items-center justify-center shrink-0 cursor-pointer transition"
+                >
+                  <Clock className="w-4 h-4" />
+                </button>
+                <div className="min-w-0">
+                  <p className="text-sm font-bold text-slate-900 truncate">
+                    {l.lan_descricao}
+                  </p>
+                  <p className="text-[11px] text-amber-600 font-medium">
+                    {l.lan_tipo === "entrada" ? "A receber" : "A pagar"} •{" "}
+                    {formatarDataCurta(l.lan_data)} •{" "}
+                    {l.lan_forma_pagamento.toUpperCase()}
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <p
+                  className={`text-sm font-bold ${
+                    l.lan_tipo === "entrada" ? "text-emerald-600" : "text-slate-900"
+                  }`}
+                >
+                  {formatarMoeda(Number(l.lan_valor))}
+                </p>
+                <button
+                  onClick={() => marcarAvulsoComoPago(l.lan_id)}
+                  className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold cursor-pointer"
+                >
+                  {l.lan_tipo === "entrada" ? "Receber" : "Pagar"}
+                </button>
+              </div>
+            </div>
+          ))}
+
           {resumo.faturasPorCartao.every((f) => f.totalBruto === 0) &&
             resumo.resumoCadernetas.every(
               (rc) => rc.saldoDevedorAtual === 0 && rc.comprasMes === 0
             ) &&
-            resumo.contasFixasMes.length === 0 && (
+            resumo.contasFixasMes.length === 0 &&
+            lancamentosPendentesAvulsos.length === 0 && (
               <p className="text-xs text-slate-400 py-4 text-center">
                 Nenhuma fatura, caderneta ou conta fixa registrada neste mês.
               </p>
