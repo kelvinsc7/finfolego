@@ -61,11 +61,49 @@ export function AppFinanceiro() {
   }
 
   const carregarDados = useCallback(async () => {
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
+    // 1 única chamada RPC ao Postgres em vez de 14 requisições separadas!
+    const { data: payload, error } = await supabase.rpc("fn_carregar_contexto");
 
-    if (!user) {
+    if (!error && payload) {
+      if (!payload.autenticado) {
+        window.location.href = "/login";
+        return;
+      }
+      if (payload.precisaOnboarding) {
+        setPrecisaOnboarding(true);
+        setCarregando(false);
+        return;
+      }
+      setPrecisaOnboarding(false);
+      if (payload.familia) {
+        const inicio = payload.familia.fam_competencia_inicio || "2027-01";
+        setCompetencia((atual) => (atual < inicio ? inicio : atual));
+        setCtx({
+          usuario: payload.usuario,
+          familia: payload.familia,
+          membros: payload.membros ?? [],
+          contas: payload.contas ?? [],
+          cartoes: payload.cartoes ?? [],
+          categorias: payload.categorias ?? [],
+          contasFixas: payload.contasFixas ?? [],
+          reajustesFixos: payload.reajustesFixos ?? [],
+          reajustesSalario: payload.reajustesSalario ?? [],
+          cadernetas: payload.cadernetas ?? [],
+          pagamentosCaderneta: payload.pagamentosCaderneta ?? [],
+          lancamentos: payload.lancamentos ?? [],
+          divisoes: payload.divisoes ?? [],
+        });
+      }
+      setCarregando(false);
+      return;
+    }
+
+    // Fallback caso a RPC não responda
+    const {
+      data: { session },
+    } = await supabase.auth.getSession();
+
+    if (!session?.user) {
       window.location.href = "/login";
       return;
     }
@@ -73,7 +111,7 @@ export function AppFinanceiro() {
     const { data: usuario } = await supabase
       .from("tb_usuarios")
       .select("*")
-      .eq("usu_id", user.id)
+      .eq("usu_id", session.user.id)
       .maybeSingle();
 
     if (!usuario) {

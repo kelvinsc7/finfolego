@@ -134,32 +134,35 @@ export function AbaCartoes({ ctx, resumo, onAtualizar }: Props) {
 
       const alvoIds = alvos.map((a) => a.lan_id);
 
-      // Atualiza o lançamento principal (com data) e, se aplicarFuturas, atualiza descrição/categoria/valor nas futuras
-      if (alvoIds.length > 1) {
-        await supabase
+      // Executa atualizações do lançamento e limpeza da divisão em paralelo
+      const tarefas: PromiseLike<unknown>[] = [
+        supabase
           .from("tb_lancamentos")
           .update({
             lan_descricao: editDesc.trim() || itemEditando.lan_descricao,
             lan_cat_id: editCatId || null,
             lan_valor: Number(novoValor.toFixed(2)),
+            lan_data: editData,
           })
-          .in("lan_id", alvoIds);
+          .eq("lan_id", itemEditando.lan_id),
+        supabase.from("tb_divisoes").delete().in("div_lan_id", alvoIds),
+      ];
+
+      if (alvoIds.length > 1) {
+        const futurosIds = alvoIds.filter((id) => id !== itemEditando.lan_id);
+        tarefas.push(
+          supabase
+            .from("tb_lancamentos")
+            .update({
+              lan_descricao: editDesc.trim() || itemEditando.lan_descricao,
+              lan_cat_id: editCatId || null,
+              lan_valor: Number(novoValor.toFixed(2)),
+            })
+            .in("lan_id", futurosIds)
+        );
       }
 
-      const { error: errLan } = await supabase
-        .from("tb_lancamentos")
-        .update({
-          lan_descricao: editDesc.trim() || itemEditando.lan_descricao,
-          lan_cat_id: editCatId || null,
-          lan_valor: Number(novoValor.toFixed(2)),
-          lan_data: editData,
-        })
-        .eq("lan_id", itemEditando.lan_id);
-
-      if (errLan) throw errLan;
-
-      // Atualiza divisão / reembolso
-      await supabase.from("tb_divisoes").delete().in("div_lan_id", alvoIds);
+      await Promise.all(tarefas);
 
       if (temDiv) {
         const valDiv = calcularValorDivisao();
