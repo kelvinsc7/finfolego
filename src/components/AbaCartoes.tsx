@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { createClient } from "@/lib/supabase/client";
-import { ContextoFinanceiro, Cartao } from "@/types/financeiro";
+import { ContextoFinanceiro, Cartao, Lancamento } from "@/types/financeiro";
 import { ResumoFinanceiroMes } from "@/lib/calculos";
 import { formatarCompetencia, formatarDataCurta, formatarMoeda } from "@/lib/format";
 import {
@@ -14,6 +14,7 @@ import {
   Pencil,
   X,
   TrendingDown,
+  Users,
 } from "lucide-react";
 
 interface Props {
@@ -51,8 +52,119 @@ export function AbaCartoes({ ctx, resumo, onAtualizar }: Props) {
   const [cor, setCor] = useState("#009ee3");
   const [salvando, setSalvando] = useState(false);
 
+  // Modal Dividir / Reembolso de um item da fatura
+  const [itemDividindo, setItemDividindo] = useState<Lancamento | null>(null);
+  const [modoDiv, setModoDiv] = useState<"metade" | "terco" | "total" | "custom">("metade");
+  const [pessoaDiv, setPessoaDiv] = useState("Cunhada");
+  const [valorCustomDiv, setValorCustomDiv] = useState("");
+  const [aplicarFuturas, setAplicarFuturas] = useState(true);
+
   const membrosMap = new Map(ctx.membros.map((m) => [m.usu_id, m]));
   const categoriasMap = new Map(ctx.categorias.map((c) => [c.cat_id, c]));
+  const divisaoPorLan = new Map(ctx.divisoes.map((d) => [d.div_lan_id, d]));
+
+  const parseNum = (v: string) =>
+    Number(v.replace(/\./g, "").replace(",", ".")) || 0;
+
+  function abrirModalDivisao(l: Lancamento) {
+    const existente = divisaoPorLan.get(l.lan_id);
+    setItemDividindo(l);
+    setPessoaDiv(existente?.div_pessoa ?? "Cunhada");
+    setAplicarFuturas(true);
+
+    if (existente) {
+      const val = Number(l.lan_valor);
+      const dVal = Number(existente.div_valor);
+      if (Math.abs(dVal - val / 2) < 0.05) {
+        setModoDiv("metade");
+        setValorCustomDiv("");
+      } else if (Math.abs(dVal - val / 3) < 0.05) {
+        setModoDiv("terco");
+        setValorCustomDiv("");
+      } else if (Math.abs(dVal - val) < 0.05) {
+        setModoDiv("total");
+        setValorCustomDiv("");
+      } else {
+        setModoDiv("custom");
+        setValorCustomDiv(dVal.toFixed(2).replace(".", ","));
+      }
+    } else {
+      setModoDiv("metade");
+      setValorCustomDiv("");
+    }
+  }
+
+  function calcularValorDivisao(l: Lancamento): number {
+    const val = Number(l.lan_valor);
+    if (modoDiv === "metade") return Number((val / 2).toFixed(2));
+    if (modoDiv === "terco") return Number((val / 3).toFixed(2));
+    if (modoDiv === "total") return Number(val.toFixed(2));
+    return Math.min(val, Number(parseNum(valorCustomDiv).toFixed(2)));
+  }
+
+  async function salvarDivisao(e: React.FormEvent) {
+    e.preventDefault();
+    if (!itemDividindo) return;
+    const valDiv = calcularValorDivisao(itemDividindo);
+    if (valDiv <= 0) return;
+
+    setSalvando(true);
+    try {
+      // Quais lançamentos vão receber essa divisão (só este ou também parcelas futuras do mesmo grupo)
+      const alvos =
+        aplicarFuturas && itemDividindo.lan_parcela_grupo_id
+          ? ctx.lancamentos.filter(
+              (x) =>
+                x.lan_parcela_grupo_id === itemDividindo.lan_parcela_grupo_id &&
+                x.lan_competencia >= itemDividindo.lan_competencia
+            )
+          : [itemDividindo];
+
+      const alvoIds = alvos.map((a) => a.lan_id);
+
+      // Remove divisões antigas desses alvos e insere a nova
+      await supabase.from("tb_divisoes").delete().in("div_lan_id", alvoIds);
+
+      const linhas = alvos.map((a) => ({
+        div_fam_id: ctx.familia.fam_id,
+        div_lan_id: a.lan_id,
+        div_pessoa: pessoaDiv.trim() || "Cunhada",
+        div_valor: valDiv,
+        div_pago: false,
+      }));
+
+      const { error } = await supabase.from("tb_divisoes").insert(linhas);
+      if (error) throw error;
+
+      setItemDividindo(null);
+      await onAtualizar();
+    } finally {
+      setSalvando(false);
+    }
+  }
+
+  async function removerDivisao() {
+    if (!itemDividindo) return;
+    setSalvando(true);
+    try {
+      const alvos =
+        aplicarFuturas && itemDividindo.lan_parcela_grupo_id
+          ? ctx.lancamentos
+              .filter(
+                (x) =>
+                  x.lan_parcela_grupo_id === itemDividindo.lan_parcela_grupo_id &&
+                  x.lan_competencia >= itemDividindo.lan_competencia
+              )
+              .map((a) => a.lan_id)
+          : [itemDividindo.lan_id];
+
+      await supabase.from("tb_divisoes").delete().in("div_lan_id", alvos);
+      setItemDividindo(null);
+      await onAtualizar();
+    } finally {
+      setSalvando(false);
+    }
+  }
 
   const maxProjecao = Math.max(
     1,
@@ -404,31 +516,57 @@ export function AbaCartoes({ ctx, resumo, onAtualizar }: Props) {
             </p>
           ) : (
             <div className="divide-y divide-slate-100">
-              {faturaAtiva.lancamentos.map((l) => {
-                const cat = l.lan_cat_id ? categoriasMap.get(l.lan_cat_id) : undefined;
-                const quem = l.lan_usu_id ? membrosMap.get(l.lan_usu_id) : undefined;
-                return (
-                  <div key={l.lan_id} className="py-3 flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <p className="text-sm font-medium text-slate-900 truncate">
-                        {l.lan_descricao}
-                        {l.lan_parcela_total > 1 && (
-                          <span className="ml-1.5 px-1.5 py-0.5 text-[10px] font-semibold bg-indigo-50 text-indigo-700 rounded-md">
-                            {l.lan_parcela_atual}/{l.lan_parcela_total}
+              {faturaAtiva.lancamentos
+                .slice()
+                .sort((a, b) => b.lan_data.localeCompare(a.lan_data))
+                .map((l) => {
+                  const cat = l.lan_cat_id ? categoriasMap.get(l.lan_cat_id) : undefined;
+                  const quem = l.lan_usu_id ? membrosMap.get(l.lan_usu_id) : undefined;
+                  const div = divisaoPorLan.get(l.lan_id);
+                  return (
+                    <div key={l.lan_id} className="py-3 flex items-center justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-medium text-slate-900 truncate">
+                          {l.lan_descricao}
+                          {l.lan_parcela_total > 1 && (
+                            <span className="ml-1.5 px-1.5 py-0.5 text-[10px] font-semibold bg-indigo-50 text-indigo-700 rounded-md">
+                              {l.lan_parcela_atual}/{l.lan_parcela_total}
+                            </span>
+                          )}
+                        </p>
+                        <div className="flex items-center gap-1.5 flex-wrap mt-0.5">
+                          <span className="text-[11px] text-slate-400">
+                            {formatarDataCurta(l.lan_data)} • {cat?.cat_nome ?? "Geral"}
+                            {quem ? ` • ${quem.usu_nome}` : ""}
                           </span>
-                        )}
-                      </p>
-                      <p className="text-[11px] text-slate-400">
-                        {formatarDataCurta(l.lan_data)} • {cat?.cat_nome ?? "Geral"}
-                        {quem ? ` • por ${quem.usu_nome}` : ""}
-                      </p>
+                          {div && (
+                            <span className="px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-800 text-[10px] font-bold">
+                              Reembolso ({div.div_pessoa}): {formatarMoeda(Number(div.div_valor))}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <p className="text-sm font-bold text-slate-900">
+                          {formatarMoeda(Number(l.lan_valor))}
+                        </p>
+                        <button
+                          onClick={() => abrirModalDivisao(l)}
+                          title="Dividir / Marcar reembolso"
+                          className={`px-2 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition ${
+                            div
+                              ? "bg-amber-100 text-amber-800 hover:bg-amber-200"
+                              : "bg-slate-100 text-slate-600 hover:bg-amber-50 hover:text-amber-700"
+                          }`}
+                        >
+                          <Users className="w-3 h-3" />
+                          {div ? "Editar" : "Dividir"}
+                        </button>
+                      </div>
                     </div>
-                    <p className="text-sm font-bold text-slate-900 shrink-0">
-                      {formatarMoeda(Number(l.lan_valor))}
-                    </p>
-                  </div>
-                );
-              })}
+                  );
+                })}
             </div>
           )}
         </div>
@@ -597,6 +735,143 @@ export function AbaCartoes({ ctx, resumo, onAtualizar }: Props) {
                   ? "Salvar Alterações"
                   : "Salvar Cartão"}
               </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Dividir / Reembolso de Item da Fatura */}
+      {itemDividindo && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="bg-white w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl p-6 shadow-2xl">
+            <div className="flex items-center justify-between mb-3">
+              <h3 className="text-base font-bold text-slate-900">
+                Dividir / Reembolso
+              </h3>
+              <button
+                onClick={() => setItemDividindo(null)}
+                className="p-1.5 rounded-full hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-5 h-5 text-slate-500" />
+              </button>
+            </div>
+
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-100 mb-4 flex items-center justify-between">
+              <div className="min-w-0">
+                <p className="text-sm font-bold text-slate-900 truncate">
+                  {itemDividindo.lan_descricao}
+                </p>
+                <p className="text-[11px] text-slate-400">
+                  {formatarDataCurta(itemDividindo.lan_data)}
+                  {itemDividindo.lan_parcela_total > 1
+                    ? ` • Parcela ${itemDividindo.lan_parcela_atual}/${itemDividindo.lan_parcela_total}`
+                    : ""}
+                </p>
+              </div>
+              <p className="text-sm font-extrabold text-slate-900 shrink-0 ml-2">
+                {formatarMoeda(Number(itemDividindo.lan_valor))}
+              </p>
+            </div>
+
+            <form onSubmit={salvarDivisao} className="space-y-3.5">
+              <div>
+                <label className="block text-xs font-semibold text-slate-500 mb-1.5">
+                  Quanto é reembolso?
+                </label>
+                <div className="grid grid-cols-4 gap-1.5">
+                  {(
+                    [
+                      { id: "metade", label: "÷ 2" },
+                      { id: "terco", label: "÷ 3" },
+                      { id: "total", label: "100%" },
+                      { id: "custom", label: "Outro" },
+                    ] as const
+                  ).map((op) => (
+                    <button
+                      type="button"
+                      key={op.id}
+                      onClick={() => setModoDiv(op.id)}
+                      className={`py-2 rounded-xl text-xs font-semibold cursor-pointer ${
+                        modoDiv === op.id
+                          ? "bg-amber-600 text-white"
+                          : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                      }`}
+                    >
+                      {op.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-500 mb-1">
+                    Pessoa
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={pessoaDiv}
+                    onChange={(e) => setPessoaDiv(e.target.value)}
+                    placeholder="Cunhada"
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-500 mb-1">
+                    Valor Reembolso
+                  </label>
+                  {modoDiv === "custom" ? (
+                    <input
+                      type="text"
+                      required
+                      inputMode="decimal"
+                      value={valorCustomDiv}
+                      onChange={(e) => setValorCustomDiv(e.target.value)}
+                      placeholder="0,00"
+                      className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm font-bold"
+                    />
+                  ) : (
+                    <div className="px-3 py-2.5 rounded-xl bg-amber-50 border border-amber-200 text-sm font-bold text-amber-800 text-center">
+                      {formatarMoeda(calcularValorDivisao(itemDividindo))}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {itemDividindo.lan_parcela_grupo_id && (
+                <label className="flex items-center gap-2 p-3 rounded-xl bg-indigo-50/70 border border-indigo-100 text-xs text-indigo-900 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={aplicarFuturas}
+                    onChange={(e) => setAplicarFuturas(e.target.checked)}
+                    className="accent-indigo-600"
+                  />
+                  <span>
+                    Aplicar também às <strong>parcelas futuras</strong> desta compra
+                  </span>
+                </label>
+              )}
+
+              <div className="flex gap-2 pt-1">
+                {divisaoPorLan.has(itemDividindo.lan_id) && (
+                  <button
+                    type="button"
+                    disabled={salvando}
+                    onClick={removerDivisao}
+                    className="px-4 py-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold text-xs cursor-pointer"
+                  >
+                    Remover
+                  </button>
+                )}
+                <button
+                  type="submit"
+                  disabled={salvando}
+                  className="flex-1 py-3 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-semibold text-sm cursor-pointer disabled:opacity-50"
+                >
+                  {salvando ? "Salvando..." : "Salvar Reembolso"}
+                </button>
+              </div>
             </form>
           </div>
         </div>
