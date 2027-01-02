@@ -2,8 +2,8 @@
 
 import { useState } from "react";
 import { createClient } from "@/lib/supabase/client";
-import { ContextoFinanceiro } from "@/types/financeiro";
-import { ItemContaFixaMes, ResumoFinanceiroMes } from "@/lib/calculos";
+import { ContextoFinanceiro, Lancamento } from "@/types/financeiro";
+import { ItemContaFixaMes, ResumoCartao, ResumoFinanceiroMes } from "@/lib/calculos";
 import { formatarDataCurta, formatarMoeda, hojeIso } from "@/lib/format";
 import {
   ArrowDownLeft,
@@ -34,10 +34,16 @@ export function AbaDashboard({ ctx, resumo, onMudarAba, onLancarEntrada, onAtual
   const supabase = createClient();
   const [mostrarDetalhesCartao, setMostrarDetalhesCartao] = useState(false);
 
-  // Mini-modal para pagar Conta Fixa / Empréstimo direto do Dashboard
-  const [fixaPagando, setFixaPagando] = useState<ItemContaFixaMes | null>(null);
-  const [valorPagarFixa, setValorPagarFixa] = useState("");
-  const [descontoFixa, setDescontoFixa] = useState("");
+  // Modal unificado para pagar qualquer conta (Fatura, Conta Fixa/Empréstimo ou Avulso) sempre podendo mudar o valor!
+  const [alvoPagamento, setAlvoPagamento] = useState<
+    | { tipo: "fixa"; item: ItemContaFixaMes }
+    | { tipo: "fatura"; item: ResumoCartao }
+    | { tipo: "avulso"; item: Lancamento }
+    | null
+  >(null);
+  const [valorPagarModal, setValorPagarModal] = useState("");
+  const [descontoModal, setDescontoModal] = useState("");
+  const [contaPagId, setContaPagId] = useState("");
   const [salvandoPag, setSalvandoPag] = useState(false);
 
   const membrosMap = new Map(ctx.membros.map((m) => [m.usu_id, m]));
@@ -45,6 +51,9 @@ export function AbaDashboard({ ctx, resumo, onMudarAba, onLancarEntrada, onAtual
   const cartoesMap = new Map(ctx.cartoes.map((c) => [c.car_id, c]));
   const cadernetasMap = new Map(ctx.cadernetas.map((c) => [c.cad_id, c]));
   const contasMap = new Map(ctx.contas.map((c) => [c.con_id, c]));
+  const contasBancarias = ctx.contas.filter(
+    (c) => (c.con_tipo === "corrente" || c.con_tipo === "dinheiro") && c.con_ativa
+  );
   const contaPrincipal =
     ctx.contas.find((c) => c.con_tipo === "corrente" && c.con_ativa) ?? ctx.contas[0];
   const catMoradia =
@@ -55,65 +64,115 @@ export function AbaDashboard({ ctx, resumo, onMudarAba, onLancarEntrada, onAtual
     Number(v.replace(/\./g, "").replace(",", ".")) || 0;
 
   function abrirPagarFixa(item: ItemContaFixaMes) {
-    setFixaPagando(item);
-    setValorPagarFixa(item.valorEsperado.toFixed(2).replace(".", ","));
-    setDescontoFixa("");
+    setAlvoPagamento({ tipo: "fixa", item });
+    setValorPagarModal(item.valorEsperado.toFixed(2).replace(".", ","));
+    setDescontoModal("");
+    setContaPagId(item.contaFixa.fix_con_id ?? contaPrincipal?.con_id ?? "");
   }
 
-  async function confirmarPagarFixa(e: React.FormEvent) {
+  function abrirPagarFatura(item: ResumoCartao) {
+    setAlvoPagamento({ tipo: "fatura", item });
+    setValorPagarModal(item.totalBruto.toFixed(2).replace(".", ","));
+    setDescontoModal("");
+    setContaPagId(contaPrincipal?.con_id ?? "");
+  }
+
+  function abrirPagarAvulso(item: Lancamento) {
+    setAlvoPagamento({ tipo: "avulso", item });
+    setValorPagarModal(Number(item.lan_valor).toFixed(2).replace(".", ","));
+    setDescontoModal("");
+    setContaPagId(item.lan_con_id ?? contaPrincipal?.con_id ?? "");
+  }
+
+  async function confirmarPagamentoModal(e: React.FormEvent) {
     e.preventDefault();
-    if (!fixaPagando) return;
-    const val = parseNum(valorPagarFixa);
+    if (!alvoPagamento) return;
+    const val = parseNum(valorPagarModal);
     if (val <= 0) return;
 
     setSalvandoPag(true);
     try {
-      const economia = fixaPagando.totalParcelas
-        ? Math.max(0, Number((fixaPagando.valorEsperado - val).toFixed(2)))
-        : 0;
-      const obs =
-        economia > 0
-          ? `Antecipação com desconto de ${formatarMoeda(economia)} (parcela original ${formatarMoeda(fixaPagando.valorEsperado)})`
-          : null;
+      if (alvoPagamento.tipo === "fixa") {
+        const fixa = alvoPagamento.item;
+        const economia = fixa.totalParcelas
+          ? Math.max(0, Number((fixa.valorEsperado - val).toFixed(2)))
+          : 0;
+        const obs =
+          economia > 0
+            ? `Antecipação com desconto de ${formatarMoeda(economia)} (parcela original ${formatarMoeda(fixa.valorEsperado)})`
+            : null;
 
-      if (fixaPagando.lancamento) {
+        if (fixa.lancamento) {
+          await supabase
+            .from("tb_lancamentos")
+            .update({
+              lan_valor: val,
+              lan_con_id: contaPagId || contaPrincipal?.con_id || null,
+              lan_status: "pago",
+              lan_data: hojeIso(),
+              lan_observacao: obs,
+            })
+            .eq("lan_id", fixa.lancamento.lan_id);
+        } else {
+          await supabase.from("tb_lancamentos").insert({
+            lan_fam_id: ctx.familia.fam_id,
+            lan_usu_id: ctx.usuario.usu_id,
+            lan_cat_id: fixa.contaFixa.fix_cat_id ?? catMoradia?.cat_id ?? null,
+            lan_con_id: contaPagId || contaPrincipal?.con_id || null,
+            lan_fix_id: fixa.contaFixa.fix_id,
+            lan_tipo: "saida",
+            lan_forma_pagamento: "pix",
+            lan_descricao: fixa.contaFixa.fix_nome,
+            lan_valor: val,
+            lan_data: hojeIso(),
+            lan_competencia: resumo.competencia,
+            lan_status: "pago",
+            lan_origem: "manual",
+            lan_observacao: obs,
+          });
+        }
+      } else if (alvoPagamento.tipo === "fatura") {
+        const fat = alvoPagamento.item;
+        await supabase.from("tb_pagamentos_fatura").insert({
+          pfa_fam_id: ctx.familia.fam_id,
+          pfa_car_id: fat.cartao.car_id,
+          pfa_con_id: contaPagId || contaPrincipal?.con_id || null,
+          pfa_usu_id: ctx.usuario.usu_id,
+          pfa_competencia: resumo.competencia,
+          pfa_valor: Number(val.toFixed(2)),
+          pfa_data: hojeIso(),
+        });
+      } else if (alvoPagamento.tipo === "avulso") {
         await supabase
           .from("tb_lancamentos")
           .update({
-            lan_valor: val,
+            lan_valor: Number(val.toFixed(2)),
+            lan_con_id: contaPagId || alvoPagamento.item.lan_con_id || null,
             lan_status: "pago",
-            lan_data: hojeIso(),
-            lan_observacao: obs,
           })
-          .eq("lan_id", fixaPagando.lancamento.lan_id);
-      } else {
-        await supabase.from("tb_lancamentos").insert({
-          lan_fam_id: ctx.familia.fam_id,
-          lan_usu_id: ctx.usuario.usu_id,
-          lan_cat_id: fixaPagando.contaFixa.fix_cat_id ?? catMoradia?.cat_id ?? null,
-          lan_con_id: fixaPagando.contaFixa.fix_con_id ?? contaPrincipal?.con_id ?? null,
-          lan_fix_id: fixaPagando.contaFixa.fix_id,
-          lan_tipo: "saida",
-          lan_forma_pagamento: "pix",
-          lan_descricao: fixaPagando.contaFixa.fix_nome,
-          lan_valor: val,
-          lan_data: hojeIso(),
-          lan_competencia: resumo.competencia,
-          lan_status: "pago",
-          lan_origem: "manual",
-          lan_observacao: obs,
-        });
+          .eq("lan_id", alvoPagamento.item.lan_id);
       }
 
-      setFixaPagando(null);
+      setAlvoPagamento(null);
       await onAtualizar();
     } finally {
       setSalvandoPag(false);
     }
   }
 
+  async function desfazerPagamentoFatura(pfaId: string) {
+    if (!confirm("Desmarcar o pagamento desta fatura?")) return;
+    await supabase.from("tb_pagamentos_fatura").delete().eq("pfa_id", pfaId);
+    await onAtualizar();
+  }
+
   // Separação clara: A Pagar vs Já Pagas
-  const faturasEmAberto = resumo.faturasPorCartao.filter((f) => f.totalBruto > 0);
+  const faturasEmAberto = resumo.faturasPorCartao.filter(
+    (f) => f.totalBruto > 0 && !f.faturaPaga
+  );
+  const faturasPagas = resumo.faturasPorCartao.filter(
+    (f) => f.totalBruto > 0 && f.faturaPaga
+  );
   const cadernetasEmAberto = resumo.resumoCadernetas.filter(
     (rc) => rc.saldoDevedorAtual > 0
   );
@@ -170,6 +229,7 @@ export function AbaDashboard({ ctx, resumo, onMudarAba, onLancarEntrada, onAtual
       .reduce((s, l) => s + Number(l.lan_valor), 0);
 
   const totalPagoBloco =
+    faturasPagas.reduce((s, f) => s + f.valorPagoFatura, 0) +
     fixasPagas.reduce((s, i) => s + i.valorPago, 0) +
     cadernetasQuitadas.reduce((s, c) => s + c.pagoNoMes, 0);
 
@@ -261,14 +321,16 @@ export function AbaDashboard({ ctx, resumo, onMudarAba, onLancarEntrada, onAtual
         </div>
 
         <div className="divide-y divide-slate-100">
-          {/* Faturas de Cartão Agrupadas */}
+          {/* Faturas de Cartão Em Aberto — com botão Pagar direto! */}
           {faturasEmAberto.map((f) => (
             <div
               key={f.cartao.car_id}
-              onClick={() => onMudarAba("cartoes")}
-              className="w-full py-3 flex items-center justify-between gap-3 hover:bg-slate-50/70 rounded-xl px-1 transition cursor-pointer"
+              className="w-full py-3 flex items-center justify-between gap-3 px-1"
             >
-              <div className="flex items-center gap-3 min-w-0">
+              <div
+                onClick={() => onMudarAba("cartoes")}
+                className="flex items-center gap-3 min-w-0 cursor-pointer flex-1"
+              >
                 <div
                   className="w-9 h-9 rounded-xl flex items-center justify-center text-white shrink-0"
                   style={{ backgroundColor: f.cartao.car_cor }}
@@ -288,7 +350,7 @@ export function AbaDashboard({ ctx, resumo, onMudarAba, onLancarEntrada, onAtual
                   </p>
                 </div>
               </div>
-              <div className="flex items-center gap-1.5 shrink-0">
+              <div className="flex items-center gap-2 shrink-0">
                 <div className="text-right">
                   <p className="text-sm font-extrabold text-slate-900">
                     {formatarMoeda(f.parteCasal)}
@@ -299,7 +361,12 @@ export function AbaDashboard({ ctx, resumo, onMudarAba, onLancarEntrada, onAtual
                     </p>
                   )}
                 </div>
-                <ChevronRight className="w-4 h-4 text-slate-300" />
+                <button
+                  onClick={() => abrirPagarFatura(f)}
+                  className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold cursor-pointer"
+                >
+                  Pagar
+                </button>
               </div>
             </div>
           ))}
@@ -416,7 +483,7 @@ export function AbaDashboard({ ctx, resumo, onMudarAba, onLancarEntrada, onAtual
                   {formatarMoeda(Number(l.lan_valor))}
                 </p>
                 <button
-                  onClick={() => marcarAvulsoComoPago(l.lan_id)}
+                  onClick={() => abrirPagarAvulso(l)}
                   className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold cursor-pointer"
                 >
                   {l.lan_tipo === "entrada" ? "Receber" : "Pagar"}
@@ -437,12 +504,15 @@ export function AbaDashboard({ ctx, resumo, onMudarAba, onLancarEntrada, onAtual
       </div>
 
       {/* CONTAS JÁ PAGAS NO MÊS (Separadas!) */}
-      {(fixasPagas.length > 0 || cadernetasQuitadas.length > 0) && (
+      {(faturasPagas.length > 0 ||
+        fixasPagas.length > 0 ||
+        cadernetasQuitadas.length > 0) && (
         <div className="bg-emerald-50/40 rounded-2xl p-5 border border-emerald-100 shadow-sm space-y-3">
           <div className="flex items-center justify-between gap-2">
             <h3 className="text-sm font-bold text-emerald-900 flex items-center gap-1.5">
               <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-              Já Pagas no Mês ({fixasPagas.length + cadernetasQuitadas.length})
+              Já Pagas no Mês (
+              {faturasPagas.length + fixasPagas.length + cadernetasQuitadas.length})
             </h3>
             <span className="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 text-xs font-extrabold">
               {formatarMoeda(totalPagoBloco)}
@@ -450,6 +520,48 @@ export function AbaDashboard({ ctx, resumo, onMudarAba, onLancarEntrada, onAtual
           </div>
 
           <div className="divide-y divide-emerald-100/70">
+            {faturasPagas.map((f) => (
+              <div
+                key={f.cartao.car_id}
+                className="w-full py-2.5 flex items-center justify-between gap-3 px-1"
+              >
+                <div
+                  onClick={() => onMudarAba("cartoes")}
+                  className="flex items-center gap-3 min-w-0 cursor-pointer flex-1"
+                >
+                  <div className="w-8 h-8 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+                    <CreditCard className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold text-slate-500 line-through truncate">
+                      Fatura {f.cartao.car_nome}
+                    </p>
+                    <p className="text-[11px] text-emerald-700">
+                      Paga
+                      {f.pagamentosFatura[0]?.pfa_data
+                        ? ` em ${formatarDataCurta(f.pagamentosFatura[0].pfa_data)}`
+                        : ""}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <p className="text-sm font-bold text-emerald-700">
+                    {formatarMoeda(f.valorPagoFatura)}
+                  </p>
+                  {f.pagamentosFatura[0] && (
+                    <button
+                      onClick={() =>
+                        desfazerPagamentoFatura(f.pagamentosFatura[0].pfa_id)
+                      }
+                      title="Desmarcar pagamento"
+                      className="text-[10px] text-slate-400 hover:text-rose-600 cursor-pointer"
+                    >
+                      Desfazer
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
             {fixasPagas.map((item) => (
               <button
                 key={item.contaFixa.fix_id}
@@ -622,28 +734,38 @@ export function AbaDashboard({ ctx, resumo, onMudarAba, onLancarEntrada, onAtual
         )}
       </div>
 
-      {/* Modal rápido Pagar Conta Fixa / Empréstimo direto do Dashboard */}
-      {fixaPagando && (
+      {/* Modal Unificado de Pagamento (sempre permite alterar valor e escolher conta) */}
+      {alvoPagamento && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
           <div className="bg-white w-full sm:max-w-sm rounded-t-3xl sm:rounded-3xl p-6 shadow-2xl">
             <div className="flex items-center justify-between mb-3">
-              <h3 className="text-base font-bold text-slate-900">
-                Pagar {fixaPagando.contaFixa.fix_nome}
+              <h3 className="text-base font-bold text-slate-900 truncate pr-2">
+                {alvoPagamento.tipo === "fatura"
+                  ? `Pagar Fatura ${alvoPagamento.item.cartao.car_nome}`
+                  : alvoPagamento.tipo === "fixa"
+                  ? `Pagar ${alvoPagamento.item.contaFixa.fix_nome}`
+                  : `${
+                      alvoPagamento.item.lan_tipo === "entrada"
+                        ? "Receber"
+                        : "Pagar"
+                    } ${alvoPagamento.item.lan_descricao}`}
               </h3>
               <button
-                onClick={() => setFixaPagando(null)}
-                className="p-1.5 rounded-full hover:bg-slate-100 cursor-pointer"
+                onClick={() => setAlvoPagamento(null)}
+                className="p-1.5 rounded-full hover:bg-slate-100 cursor-pointer shrink-0"
               >
                 <X className="w-5 h-5 text-slate-500" />
               </button>
             </div>
 
-            <form onSubmit={confirmarPagarFixa} className="space-y-4">
-              {fixaPagando.totalParcelas && (
+            <form onSubmit={confirmarPagamentoModal} className="space-y-4">
+              {alvoPagamento.tipo === "fixa" && alvoPagamento.item.totalParcelas && (
                 <div className="p-3 rounded-2xl bg-emerald-50/70 border border-emerald-100 space-y-2">
                   <div className="flex items-center justify-between text-xs text-slate-600">
                     <span>Parcela original:</span>
-                    <strong>{formatarMoeda(fixaPagando.valorEsperado)}</strong>
+                    <strong>
+                      {formatarMoeda(alvoPagamento.item.valorEsperado)}
+                    </strong>
                   </div>
                   <div>
                     <label className="block text-[11px] font-semibold text-emerald-800 mb-1">
@@ -652,15 +774,15 @@ export function AbaDashboard({ ctx, resumo, onMudarAba, onLancarEntrada, onAtual
                     <input
                       type="text"
                       inputMode="decimal"
-                      value={descontoFixa}
+                      value={descontoModal}
                       onChange={(e) => {
                         const raw = e.target.value;
-                        setDescontoFixa(raw);
+                        setDescontoModal(raw);
                         const novo = Math.max(
                           0,
-                          fixaPagando.valorEsperado - parseNum(raw)
+                          alvoPagamento.item.valorEsperado - parseNum(raw)
                         );
-                        setValorPagarFixa(novo.toFixed(2).replace(".", ","));
+                        setValorPagarModal(novo.toFixed(2).replace(".", ","));
                       }}
                       placeholder="Ex: 35,00"
                       className="w-full px-3 py-2 rounded-xl border border-emerald-200 bg-white text-sm font-semibold"
@@ -669,19 +791,56 @@ export function AbaDashboard({ ctx, resumo, onMudarAba, onLancarEntrada, onAtual
                 </div>
               )}
 
+              {alvoPagamento.tipo === "fatura" &&
+                alvoPagamento.item.parteTerceiros > 0 && (
+                  <div className="p-3 rounded-xl bg-amber-50 border border-amber-100 text-xs text-amber-900">
+                    Total bruto da fatura:{" "}
+                    <strong>{formatarMoeda(alvoPagamento.item.totalBruto)}</strong>{" "}
+                    (Vocês: {formatarMoeda(alvoPagamento.item.parteCasal)} +
+                    Reembolso: {formatarMoeda(alvoPagamento.item.parteTerceiros)}).
+                  </div>
+                )}
+
               <div>
                 <label className="block text-xs font-semibold text-slate-500 mb-1 text-center">
-                  Valor efetivamente pago (R$)
+                  Valor efetivamente{" "}
+                  {alvoPagamento.tipo === "avulso" &&
+                  alvoPagamento.item.lan_tipo === "entrada"
+                    ? "recebido"
+                    : "pago"}{" "}
+                  (R$)
                 </label>
                 <input
                   type="text"
                   required
                   inputMode="decimal"
-                  value={valorPagarFixa}
-                  onChange={(e) => setValorPagarFixa(e.target.value)}
+                  value={valorPagarModal}
+                  onChange={(e) => setValorPagarModal(e.target.value)}
                   className="w-full px-4 py-3 rounded-xl border border-slate-200 text-lg font-bold text-center"
                 />
               </div>
+
+              {contasBancarias.length > 0 && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-500 mb-1">
+                    {alvoPagamento.tipo === "avulso" &&
+                    alvoPagamento.item.lan_tipo === "entrada"
+                      ? "Entrou em qual conta?"
+                      : "Saiu de qual conta?"}
+                  </label>
+                  <select
+                    value={contaPagId}
+                    onChange={(e) => setContaPagId(e.target.value)}
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white text-sm"
+                  >
+                    {contasBancarias.map((c) => (
+                      <option key={c.con_id} value={c.con_id}>
+                        {c.con_nome}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
 
               <button
                 type="submit"

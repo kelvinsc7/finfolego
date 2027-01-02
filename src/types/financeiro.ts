@@ -160,6 +160,19 @@ export interface ReajusteSalario {
   rsa_criado_em: string;
 }
 
+export interface PagamentoFatura {
+  pfa_id: string;
+  pfa_fam_id: string;
+  pfa_car_id: string;
+  pfa_con_id: string | null;
+  pfa_usu_id: string | null;
+  pfa_competencia: string;
+  pfa_valor: number;
+  pfa_data: string;
+  pfa_observacao: string | null;
+  pfa_criado_em: string;
+}
+
 export interface ContextoFinanceiro {
   usuario: Usuario;
   familia: Familia;
@@ -172,6 +185,7 @@ export interface ContextoFinanceiro {
   reajustesSalario: ReajusteSalario[];
   cadernetas: Caderneta[];
   pagamentosCaderneta: PagamentoCaderneta[];
+  pagamentosFatura: PagamentoFatura[];
   lancamentos: Lancamento[];
   divisoes: Divisao[];
 }

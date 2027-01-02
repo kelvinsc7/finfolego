@@ -7,6 +7,7 @@ import {
   Familia,
   Lancamento,
   PagamentoCaderneta,
+  PagamentoFatura,
   ReajusteFixo,
   ReajusteSalario,
 } from "@/types/financeiro";
@@ -57,6 +58,9 @@ export interface ResumoCartao {
   totalAvistaCasal: number;
   totalParceladoCasal: number;
   percentualTeto: number;
+  faturaPaga: boolean;
+  valorPagoFatura: number;
+  pagamentosFatura: PagamentoFatura[];
   lancamentos: Lancamento[];
 }
 
@@ -255,6 +259,15 @@ export function calcularResumoMes(
       const teto = Number(cartao.car_teto_mensal || 0);
       const percentualTeto = teto > 0 ? (parteCasal / teto) * 100 : 0;
 
+      const pagsFatura = (ctx.pagamentosFatura ?? []).filter(
+        (p) => p.pfa_car_id === cartao.car_id && p.pfa_competencia === competencia
+      );
+      const valorPagoFatura = pagsFatura.reduce(
+        (s, p) => s + Number(p.pfa_valor),
+        0
+      );
+      const faturaPaga = pagsFatura.length > 0 && valorPagoFatura > 0;
+
       return {
         cartao,
         totalBruto,
@@ -263,6 +276,9 @@ export function calcularResumoMes(
         totalAvistaCasal,
         totalParceladoCasal,
         percentualTeto,
+        faturaPaga,
+        valorPagoFatura,
+        pagamentosFatura: pagsFatura,
         lancamentos: lans,
       };
     });
@@ -455,6 +471,11 @@ export function calcularResumoMes(
   for (const p of ctx.pagamentosCaderneta) {
     if (p.pca_con_id && saldoPorConta[p.pca_con_id] !== undefined) {
       saldoPorConta[p.pca_con_id] -= Number(p.pca_valor);
+    }
+  }
+  for (const p of ctx.pagamentosFatura ?? []) {
+    if (p.pfa_con_id && saldoPorConta[p.pfa_con_id] !== undefined) {
+      saldoPorConta[p.pfa_con_id] -= Number(p.pfa_valor);
     }
   }
 

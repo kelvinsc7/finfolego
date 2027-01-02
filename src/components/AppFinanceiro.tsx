@@ -90,6 +90,7 @@ export function AppFinanceiro() {
           reajustesSalario: payload.reajustesSalario ?? [],
           cadernetas: payload.cadernetas ?? [],
           pagamentosCaderneta: payload.pagamentosCaderneta ?? [],
+          pagamentosFatura: payload.pagamentosFatura ?? [],
           lancamentos: payload.lancamentos ?? [],
           divisoes: payload.divisoes ?? [],
         });
@@ -133,6 +134,7 @@ export function AppFinanceiro() {
       { data: reajustesSalario },
       { data: cadernetas },
       { data: pagamentosCaderneta },
+      { data: pagamentosFatura },
       { data: lancamentos },
       { data: divisoes },
     ] = await Promise.all([
@@ -146,6 +148,7 @@ export function AppFinanceiro() {
       supabase.from("tb_reajustes_salario").select("*").eq("rsa_fam_id", usuario.usu_fam_id),
       supabase.from("tb_cadernetas").select("*").eq("cad_fam_id", usuario.usu_fam_id),
       supabase.from("tb_pagamentos_caderneta").select("*").eq("pca_fam_id", usuario.usu_fam_id),
+      supabase.from("tb_pagamentos_fatura").select("*").eq("pfa_fam_id", usuario.usu_fam_id),
       supabase.from("tb_lancamentos").select("*").eq("lan_fam_id", usuario.usu_fam_id),
       supabase.from("tb_divisoes").select("*").eq("div_fam_id", usuario.usu_fam_id),
     ]);
@@ -165,6 +168,7 @@ export function AppFinanceiro() {
         reajustesSalario: reajustesSalario ?? [],
         cadernetas: cadernetas ?? [],
         pagamentosCaderneta: pagamentosCaderneta ?? [],
+        pagamentosFatura: pagamentosFatura ?? [],
         lancamentos: lancamentos ?? [],
         divisoes: divisoes ?? [],
       });
